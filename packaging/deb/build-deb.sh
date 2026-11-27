@@ -36,7 +36,7 @@ Section: sound
 Priority: optional
 Architecture: $ARCH
 Maintainer: Ilay-dev <198810265+Ilay-dev@users.noreply.github.com>
-Depends: libpulse0, libxkbcommon0, libvulkan1 | libegl1
+Depends: libpulse0, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxext6, libxrender1, libxfixes3, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1 | libegl1
 Recommends: pipewire-pulse | pulseaudio, mesa-vulkan-drivers, libgl1-mesa-dri
 Homepage: https://github.com/Ilay-dev/Audio-Visualizer-V3
 Description: Real-time dual-window Audio Visualizer for Ubuntu and Linux Mint

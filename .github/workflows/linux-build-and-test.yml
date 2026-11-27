@@ -170,6 +170,7 @@ jobs:
             pkgconf \
             libpulse \
             libxkbcommon \
+            libxkbcommon-x11 \
             vulkan-icd-loader \
             vulkan-swrast \
             mesa \

@@ -9,6 +9,12 @@ license=('MIT')
 depends=(
   'libpulse'
   'libxkbcommon'
+  'libxkbcommon-x11'
+  'libx11'
+  'libxcursor'
+  'libxrandr'
+  'libxi'
+  'wayland'
   'vulkan-icd-loader'
   'hicolor-icon-theme'
 )
