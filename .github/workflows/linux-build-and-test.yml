@@ -148,8 +148,8 @@ jobs:
             sleep 1
             pactl load-module module-null-sink sink_name=test_speakers sink_properties=device.description=Test_Speakers
             pactl set-default-sink test_speakers
-            pactl load-module module-null-source source_name=test_mic source_properties=device.description=Test_Mic
-            pactl set-default-source test_mic
+            pactl load-module module-virtual-source source_name=test_mic master=test_speakers.monitor source_properties=device.description=Test_Mic || true
+            pactl set-default-source test_mic || true
             /usr/bin/visualizer-v3 --audio-test
             xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/visualizer-v3 --smoke-ui
           '
@@ -224,8 +224,8 @@ jobs:
             sleep 1
             pactl load-module module-null-sink sink_name=test_speakers sink_properties=device.description=Test_Speakers
             pactl set-default-sink test_speakers
-            pactl load-module module-null-source source_name=test_mic source_properties=device.description=Test_Mic
-            pactl set-default-source test_mic
+            pactl load-module module-virtual-source source_name=test_mic master=test_speakers.monitor source_properties=device.description=Test_Mic || true
+            pactl set-default-source test_mic || true
             /usr/bin/visualizer-v3 --audio-test
             xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/visualizer-v3 --smoke-ui
           '
