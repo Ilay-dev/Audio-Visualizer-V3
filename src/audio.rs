@@ -771,7 +771,7 @@ mod platform_backend {
         }
 
         fn poll_stereo(&mut self, out_stereo: &mut Vec<f32>) -> Result<bool, String> {
-            let (Some(ref mut session), Some(ref mut stream)) = (&mut self.session, &mut self.stream)
+            let (Some(session), Some(stream)) = (&mut self.session, &mut self.stream)
             else {
                 return Ok(false);
             };
