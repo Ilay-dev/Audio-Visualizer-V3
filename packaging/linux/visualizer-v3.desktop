@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Visualizer v3
+GenericName=Audio Visualizer
+GenericName[de]=Audio-Visualizer
+Comment=Real-time dual-window audio visualizer for displays and projectors
+Comment[de]=Echtzeit-Audio-Visualizer mit zwei Fenstern für Beamer und Zweitmonitor
+Exec=/usr/bin/visualizer-v3
+Icon=visualizer-v3
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=audio;visualizer;music;spectrum;fft;party;beamer;
+StartupNotify=true
+StartupWMClass=visualizer-v3

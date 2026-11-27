@@ -1,5 +1,6 @@
 use crate::audio::{AudioSourceConfig, AudioSourceMode};
 use crate::dsp::{AudioFrame, DspParams};
+use crate::i18n::{Language, tr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -35,19 +36,35 @@ impl VisualizerMode {
     ];
 
     pub fn name(self) -> &'static str {
-        match self {
-            Self::AuroraVeil => "Aurora Schleier",
-            Self::LiquidSilk => "Flüssige Seide",
-            Self::ZenHorizon => "Zen Horizont",
-            Self::StarWarp => "Sternenwarp",
-            Self::NeonSpectrum => "Neon Spektrum",
-            Self::BassReactor => "Bass Reaktor",
-            Self::CyberTunnel => "Cyber Tunnel",
-            Self::KaleidoscopePrism => "Kaleidoskop Prisma",
-            Self::ClubLasers => "Club Laser Show",
-            Self::PlasmaStorm => "Plasma Gewitter",
-            Self::SynthwaveGrid => "Synthwave Grid",
-            Self::CosmicMandala => "Kosmos Mandala",
+        self.name_for(Language::German)
+    }
+
+    pub fn name_for(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::AuroraVeil, Language::German) => "Aurora Schleier",
+            (Self::AuroraVeil, Language::English) => "Aurora Veil",
+            (Self::LiquidSilk, Language::German) => "Flüssige Seide",
+            (Self::LiquidSilk, Language::English) => "Liquid Silk",
+            (Self::ZenHorizon, Language::German) => "Zen Horizont",
+            (Self::ZenHorizon, Language::English) => "Zen Horizon",
+            (Self::StarWarp, Language::German) => "Sternenwarp",
+            (Self::StarWarp, Language::English) => "Star Warp",
+            (Self::NeonSpectrum, Language::German) => "Neon Spektrum",
+            (Self::NeonSpectrum, Language::English) => "Neon Spectrum",
+            (Self::BassReactor, Language::German) => "Bass Reaktor",
+            (Self::BassReactor, Language::English) => "Bass Reactor",
+            (Self::CyberTunnel, Language::German) => "Cyber Tunnel",
+            (Self::CyberTunnel, Language::English) => "Cyber Tunnel",
+            (Self::KaleidoscopePrism, Language::German) => "Kaleidoskop Prisma",
+            (Self::KaleidoscopePrism, Language::English) => "Kaleidoscope Prism",
+            (Self::ClubLasers, Language::German) => "Club Laser Show",
+            (Self::ClubLasers, Language::English) => "Club Laser Show",
+            (Self::PlasmaStorm, Language::German) => "Plasma Gewitter",
+            (Self::PlasmaStorm, Language::English) => "Plasma Storm",
+            (Self::SynthwaveGrid, Language::German) => "Synthwave Grid",
+            (Self::SynthwaveGrid, Language::English) => "Synthwave Grid",
+            (Self::CosmicMandala, Language::German) => "Kosmos Mandala",
+            (Self::CosmicMandala, Language::English) => "Cosmic Mandala",
         }
     }
 }
@@ -61,11 +78,12 @@ pub enum PresetCategory {
 
 impl PresetCategory {
     #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
+    pub fn label_for(self, lang: Language) -> &'static str {
+        let s = tr(lang);
         match self {
-            Self::Subtle => "Subtil / Chill",
-            Self::Atmospheric => "Stimmungsvoll",
-            Self::Party => "Party / Energie",
+            Self::Subtle => s.view_subtle,
+            Self::Atmospheric => s.view_atmospheric,
+            Self::Party => s.view_party,
         }
     }
 }
@@ -79,11 +97,12 @@ pub enum AutoCycleFilter {
 
 impl AutoCycleFilter {
     #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
+    pub fn label_for(self, lang: Language) -> &'static str {
+        let s = tr(lang);
         match self {
-            Self::All => "Alle Presets",
-            Self::SubtleOnly => "Nur Subtil",
-            Self::PartyOnly => "Nur Party",
+            Self::All => s.filter_all,
+            Self::SubtleOnly => s.filter_subtle,
+            Self::PartyOnly => s.filter_party,
         }
     }
 }
@@ -107,12 +126,13 @@ impl RenderScale {
     }
 
     #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
+    pub fn label_for(self, lang: Language) -> &'static str {
+        let s = tr(lang);
         match self {
-            Self::Low35 => "35% (Low-End)",
-            Self::Low50 => "50% (Laptop Spar)",
-            Self::Balanced75 => "75% (Optimal)",
-            Self::Native100 => "100% (Nativ)",
+            Self::Low35 => s.scale_35,
+            Self::Low50 => s.scale_50,
+            Self::Balanced75 => s.scale_75,
+            Self::Native100 => s.scale_100,
         }
     }
 }
@@ -126,18 +146,20 @@ pub enum FpsMode {
 
 impl FpsMode {
     #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
+    pub fn label_for(self, lang: Language) -> &'static str {
+        let s = tr(lang);
         match self {
-            Self::VSync => "VSync",
-            Self::Cap60 => "60 FPS",
-            Self::Eco30 => "30 FPS (Akku)",
+            Self::VSync => s.fps_vsync,
+            Self::Cap60 => s.fps_60,
+            Self::Eco30 => s.fps_30,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ColorPalette {
-    pub name: &'static str,
+    pub name_de: &'static str,
+    pub name_en: &'static str,
     pub bg: [f32; 3],
     pub primary: [f32; 3],
     pub secondary: [f32; 3],
@@ -146,6 +168,13 @@ pub struct ColorPalette {
 }
 
 impl ColorPalette {
+    pub fn name_for(&self, lang: Language) -> &'static str {
+        match lang {
+            Language::German => self.name_de,
+            Language::English => self.name_en,
+        }
+    }
+
     pub fn as_vec4_array(&self) -> [[f32; 4]; 5] {
         [
             [self.bg[0], self.bg[1], self.bg[2], 1.0],
@@ -159,7 +188,8 @@ impl ColorPalette {
 
 pub const PALETTES: [ColorPalette; 10] = [
     ColorPalette {
-        name: "Mitternachts-Ozean",
+        name_de: "Mitternachts-Ozean",
+        name_en: "Midnight Ocean",
         bg: [0.015, 0.025, 0.055],
         primary: [0.06, 0.45, 0.85],
         secondary: [0.04, 0.82, 0.88],
@@ -167,7 +197,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [0.78, 0.96, 1.0],
     },
     ColorPalette {
-        name: "Aurora Borealis",
+        name_de: "Aurora Borealis",
+        name_en: "Aurora Borealis",
         bg: [0.01, 0.03, 0.035],
         primary: [0.05, 0.78, 0.48],
         secondary: [0.08, 0.86, 0.82],
@@ -175,7 +206,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [0.75, 1.0, 0.90],
     },
     ColorPalette {
-        name: "Warmer Sonnenuntergang",
+        name_de: "Warmer Sonnenuntergang",
+        name_en: "Warm Sunset",
         bg: [0.04, 0.015, 0.02],
         primary: [0.92, 0.34, 0.12],
         secondary: [0.98, 0.62, 0.16],
@@ -183,7 +215,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [1.0, 0.90, 0.65],
     },
     ColorPalette {
-        name: "Cyberpunk Neon",
+        name_de: "Cyberpunk Neon",
+        name_en: "Cyberpunk Neon",
         bg: [0.025, 0.01, 0.045],
         primary: [0.96, 0.12, 0.68],
         secondary: [0.08, 0.90, 0.98],
@@ -191,7 +224,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [0.98, 0.86, 1.0],
     },
     ColorPalette {
-        name: "Acid Rave",
+        name_de: "Acid Rave",
+        name_en: "Acid Rave",
         bg: [0.02, 0.012, 0.04],
         primary: [0.55, 0.98, 0.08],
         secondary: [0.05, 0.92, 0.86],
@@ -199,7 +233,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [0.94, 1.0, 0.72],
     },
     ColorPalette {
-        name: "Sonnensturm",
+        name_de: "Sonnensturm",
+        name_en: "Solar Storm",
         bg: [0.035, 0.01, 0.01],
         primary: [0.92, 0.12, 0.16],
         secondary: [1.0, 0.48, 0.06],
@@ -207,7 +242,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [1.0, 0.96, 0.85],
     },
     ColorPalette {
-        name: "Synthwave 84",
+        name_de: "Synthwave 84",
+        name_en: "Synthwave 84",
         bg: [0.03, 0.01, 0.06],
         primary: [1.0, 0.16, 0.56],
         secondary: [0.52, 0.18, 0.96],
@@ -215,7 +251,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [1.0, 0.84, 0.32],
     },
     ColorPalette {
-        name: "Minimal Eisweiß",
+        name_de: "Minimal Eisweiß",
+        name_en: "Minimal Ice White",
         bg: [0.01, 0.012, 0.018],
         primary: [0.35, 0.48, 0.65],
         secondary: [0.68, 0.78, 0.90],
@@ -223,7 +260,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [0.96, 0.98, 1.0],
     },
     ColorPalette {
-        name: "Festival Prisma",
+        name_de: "Festival Prisma",
+        name_en: "Festival Prism",
         bg: [0.02, 0.015, 0.035],
         primary: [1.0, 0.20, 0.45],
         secondary: [0.10, 0.92, 0.65],
@@ -231,7 +269,8 @@ pub const PALETTES: [ColorPalette; 10] = [
         highlight: [1.0, 0.92, 0.45],
     },
     ColorPalette {
-        name: "Samt & Rose",
+        name_de: "Samt & Rose",
+        name_en: "Velvet & Rose",
         bg: [0.03, 0.012, 0.025],
         primary: [0.88, 0.32, 0.52],
         secondary: [0.64, 0.36, 0.84],
@@ -242,8 +281,10 @@ pub const PALETTES: [ColorPalette; 10] = [
 
 #[derive(Clone, Copy, Debug)]
 pub struct Preset {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name_de: &'static str,
+    pub name_en: &'static str,
+    pub desc_de: &'static str,
+    pub desc_en: &'static str,
     pub category: PresetCategory,
     #[allow(dead_code)]
     pub energy_level: u8,
@@ -257,11 +298,29 @@ pub struct Preset {
     pub bass_boost: f32,
 }
 
+impl Preset {
+    pub fn name_for(&self, lang: Language) -> &'static str {
+        match lang {
+            Language::German => self.name_de,
+            Language::English => self.name_en,
+        }
+    }
+
+    pub fn desc_for(&self, lang: Language) -> &'static str {
+        match lang {
+            Language::German => self.desc_de,
+            Language::English => self.desc_en,
+        }
+    }
+}
+
 pub const PRESETS: [Preset; 18] = [
     // --- SUBTIL / CHILL (5) ---
     Preset {
-        name: "Nordlicht Lounge",
-        description: "Sanfte Polarlichter für entspannte Stimmung",
+        name_de: "Nordlicht Lounge",
+        name_en: "Aurora Lounge",
+        desc_de: "Sanfte Polarlichter für entspannte Stimmung",
+        desc_en: "Gentle polar lights for relaxed vibes",
         category: PresetCategory::Subtle,
         energy_level: 1,
         mode: VisualizerMode::AuroraVeil,
@@ -274,8 +333,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.0,
     },
     Preset {
-        name: "Seidene Welle",
-        description: "Ruhige Oszilloskop-Linien mit edler Spiegelung",
+        name_de: "Seidene Welle",
+        name_en: "Silk Wave",
+        desc_de: "Ruhige Oszilloskop-Linien mit edler Spiegelung",
+        desc_en: "Calm oscilloscope waves with smooth reflection",
         category: PresetCategory::Subtle,
         energy_level: 1,
         mode: VisualizerMode::ZenHorizon,
@@ -288,8 +349,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.05,
     },
     Preset {
-        name: "Lava Traum",
-        description: "Fließende warme Seide für den Hintergrund",
+        name_de: "Lava Traum",
+        name_en: "Lava Dream",
+        desc_de: "Fließende warme Seide für den Hintergrund",
+        desc_en: "Flowing warm silk suited for ambient backgrounds",
         category: PresetCategory::Subtle,
         energy_level: 1,
         mode: VisualizerMode::LiquidSilk,
@@ -302,8 +365,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.0,
     },
     Preset {
-        name: "Tiefsee Drift",
-        description: "Hypnotischer Ozean-Schleier im Dunkeln",
+        name_de: "Tiefsee Drift",
+        name_en: "Deep Sea Drift",
+        desc_de: "Hypnotischer Ozean-Schleier im Dunkeln",
+        desc_en: "Hypnotic deep ocean veil in the dark",
         category: PresetCategory::Subtle,
         energy_level: 1,
         mode: VisualizerMode::AuroraVeil,
@@ -316,8 +381,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.05,
     },
     Preset {
-        name: "Samt Horizont",
-        description: "Weiche Rose-Wellen für Cocktail- & Chill-Abende",
+        name_de: "Samt Horizont",
+        name_en: "Velvet Horizon",
+        desc_de: "Weiche Rose-Wellen für Cocktail- & Chill-Abende",
+        desc_en: "Soft rose waves for lounge & chill evenings",
         category: PresetCategory::Subtle,
         energy_level: 1,
         mode: VisualizerMode::ZenHorizon,
@@ -331,8 +398,10 @@ pub const PRESETS: [Preset; 18] = [
     },
     // --- STIMMUNGSVOLL / MEDIUM (4) ---
     Preset {
-        name: "Sternenreise",
-        description: "3D-Sternenfeld mit Warp-Schub bei Bass-Drops",
+        name_de: "Sternenreise",
+        name_en: "Starlight Voyage",
+        desc_de: "3D-Sternenfeld mit Warp-Schub bei Bass-Drops",
+        desc_en: "3D starfield with warp boost on bass drops",
         category: PresetCategory::Atmospheric,
         energy_level: 2,
         mode: VisualizerMode::StarWarp,
@@ -345,8 +414,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.18,
     },
     Preset {
-        name: "Irideszent Flow",
-        description: "Schillerndes Flüssig-Plasma mit weichen Übergängen",
+        name_de: "Irideszent Flow",
+        name_en: "Iridescent Flow",
+        desc_de: "Schillerndes Flüssig-Plasma mit weichen Übergängen",
+        desc_en: "Shimmering liquid plasma with smooth transitions",
         category: PresetCategory::Atmospheric,
         energy_level: 2,
         mode: VisualizerMode::LiquidSilk,
@@ -359,8 +430,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.15,
     },
     Preset {
-        name: "Kosmos Geometrie",
-        description: "Rotierendes Sternen-Mandala mit harmonischen Ringen",
+        name_de: "Kosmos Geometrie",
+        name_en: "Cosmic Geometry",
+        desc_de: "Rotierendes Sternen-Mandala mit harmonischen Ringen",
+        desc_en: "Rotating star mandala with harmonic rings",
         category: PresetCategory::Atmospheric,
         energy_level: 2,
         mode: VisualizerMode::CosmicMandala,
@@ -373,8 +446,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.15,
     },
     Preset {
-        name: "Midnight Drive",
-        description: "80er Retro-Horizont mit Live-Bergpanorama",
+        name_de: "Midnight Drive",
+        name_en: "Midnight Drive",
+        desc_de: "80er Retro-Horizont mit Live-Bergpanorama",
+        desc_en: "80s retro horizon with audio-reactive mountains",
         category: PresetCategory::Atmospheric,
         energy_level: 2,
         mode: VisualizerMode::SynthwaveGrid,
@@ -388,8 +463,10 @@ pub const PRESETS: [Preset; 18] = [
     },
     // --- PARTY / ENERGIE (9) ---
     Preset {
-        name: "Mainstage Equalizer",
-        description: "Gespiegeltes 64-Band Neon-Spektrum für die Wand",
+        name_de: "Mainstage Equalizer",
+        name_en: "Mainstage Equalizer",
+        desc_de: "Gespiegeltes 64-Band Neon-Spektrum für die Wand",
+        desc_en: "Mirrored 64-band neon spectrum built for big screens",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::NeonSpectrum,
@@ -402,8 +479,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.30,
     },
     Preset {
-        name: "Bass Reaktor",
-        description: "Pulsierender Energiekern mit Kick-Schockwellen",
+        name_de: "Bass Reaktor",
+        name_en: "Bass Reactor",
+        desc_de: "Pulsierender Energiekern mit Kick-Schockwellen",
+        desc_en: "Pulsing energy core with kick shockwaves",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::BassReactor,
@@ -416,8 +495,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.38,
     },
     Preset {
-        name: "Hyper Tunnel",
-        description: "Endloser 3D-Neon-Tunnel im Takt der Musik",
+        name_de: "Hyper Tunnel",
+        name_en: "Hyper Tunnel",
+        desc_de: "Endloser 3D-Neon-Tunnel im Takt der Musik",
+        desc_en: "Endless 3D neon tunnel synced to the beat",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::CyberTunnel,
@@ -430,8 +511,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.32,
     },
     Preset {
-        name: "Acid Rave Prisma",
-        description: "Hypnotisches 10-fach Kaleidoskop in UV-Farben",
+        name_de: "Acid Rave Prisma",
+        name_en: "Acid Rave Prism",
+        desc_de: "Hypnotisches 10-fach Kaleidoskop in UV-Farben",
+        desc_en: "Hypnotic 10-fold kaleidoscope in vivid UV tones",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::KaleidoscopePrism,
@@ -444,8 +527,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.28,
     },
     Preset {
-        name: "Club Laser Arena",
-        description: "Volumetrische Laserstrahlen durch Club-Nebel",
+        name_de: "Club Laser Arena",
+        name_en: "Club Laser Arena",
+        desc_de: "Volumetrische Laserstrahlen durch Club-Nebel",
+        desc_en: "Volumetric laser beams slicing through club haze",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::ClubLasers,
@@ -458,8 +543,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.30,
     },
     Preset {
-        name: "Plasma Gewitter",
-        description: "Elektrische Energie-Orbs mit knisternden Blitzen",
+        name_de: "Plasma Gewitter",
+        name_en: "Plasma Storm",
+        desc_de: "Elektrische Energie-Orbs mit knisternden Blitzen",
+        desc_en: "Electric energy orbs with crackling lightning arcs",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::PlasmaStorm,
@@ -472,8 +559,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.28,
     },
     Preset {
-        name: "Festival Spektrum",
-        description: "Regenbogen-Equalizer mit voller Party-Leuchtkraft",
+        name_de: "Festival Spektrum",
+        name_en: "Festival Spectrum",
+        desc_de: "Regenbogen-Equalizer mit voller Party-Leuchtkraft",
+        desc_en: "Rainbow equalizer with full festival intensity",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::NeonSpectrum,
@@ -486,8 +575,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.32,
     },
     Preset {
-        name: "Solar Flare Warp",
-        description: "Feuriger Warp-Flug durch goldene Sternennebel",
+        name_de: "Solar Flare Warp",
+        name_en: "Solar Flare Warp",
+        desc_de: "Feuriger Warp-Flug durch goldene Sternennebel",
+        desc_en: "Fiery warp flight through golden star nebulae",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::StarWarp,
@@ -500,8 +591,10 @@ pub const PRESETS: [Preset; 18] = [
         bass_boost: 1.35,
     },
     Preset {
-        name: "Neon Mandala Drop",
-        description: "Leuchtende heilige Geometrie für Electro & Techno",
+        name_de: "Neon Mandala Drop",
+        name_en: "Neon Mandala Drop",
+        desc_de: "Leuchtende heilige Geometrie für Electro & Techno",
+        desc_en: "Glowing sacred geometry built for electro & techno",
         category: PresetCategory::Party,
         energy_level: 3,
         mode: VisualizerMode::CosmicMandala,
@@ -516,6 +609,8 @@ pub const PRESETS: [Preset; 18] = [
 ];
 
 pub struct AppState {
+    pub language: Language,
+
     // Audio settings
     pub audio_config: AudioSourceConfig,
     pub dsp_params: DspParams,
@@ -559,6 +654,7 @@ impl Default for AppState {
     fn default() -> Self {
         let initial = PRESETS[9]; // Mainstage Equalizer default
         Self {
+            language: Language::default(),
             audio_config: AudioSourceConfig {
                 mode: AudioSourceMode::SystemLoopback,
                 device_id: None,
@@ -679,7 +775,8 @@ impl AppState {
         if !self.paused {
             const TIME_WRAP: f32 = 1024.0 * std::f32::consts::TAU;
             self.viz_time = (self.viz_time + dt * self.speed) % TIME_WRAP;
-            self.beat_time = (self.beat_time + dt * (self.speed + frame.bass * 1.4 * self.reactivity)) % TIME_WRAP;
+            self.beat_time =
+                (self.beat_time + dt * (self.speed + frame.bass * 1.4 * self.reactivity)) % TIME_WRAP;
         }
 
         if self.transition < 1.0 {
@@ -713,6 +810,15 @@ mod tests {
             assert!(preset.palette < PALETTES.len());
             assert!((1..=3).contains(&preset.energy_level));
             assert!(preset.speed > 0.0 && preset.brightness > 0.0);
+            assert!(!preset.name_de.is_empty() && !preset.name_en.is_empty());
+            assert!(!preset.desc_de.is_empty() && !preset.desc_en.is_empty());
+        }
+        for pal in PALETTES {
+            assert!(!pal.name_de.is_empty() && !pal.name_en.is_empty());
+        }
+        for mode in VisualizerMode::ALL {
+            assert!(!mode.name_for(Language::German).is_empty());
+            assert!(!mode.name_for(Language::English).is_empty());
         }
     }
 

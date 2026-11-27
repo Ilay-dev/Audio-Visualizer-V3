@@ -115,11 +115,16 @@ fn request_adapter_with_fallback(
 }
 
 impl GpuContext {
-    pub fn new_with_window(window: Arc<Window>) -> Result<(Self, wgpu::Surface<'static>), String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    pub fn new_with_window(
+        window: Arc<Window>,
+        display_handle: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
+    ) -> Result<(Self, wgpu::Surface<'static>), String> {
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_with_display_handle_from_env(display_handle),
+        );
         let surface = instance
             .create_surface(window)
-            .map_err(|e| format!("Surface-Erstellung fehlgeschlagen: {e}"))?;
+            .map_err(|e| format!("Surface creation failed: {e}"))?;
 
         let adapter = request_adapter_with_fallback(&instance, Some(&surface))?;
         let adapter_name = adapter.get_info().name;
@@ -131,7 +136,7 @@ impl GpuContext {
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         }))
-        .map_err(|e| format!("GPU Device Fehler: {e}"))?;
+        .map_err(|e| format!("GPU Device Error: {e}"))?;
 
         Ok((
             Self {
@@ -146,7 +151,8 @@ impl GpuContext {
     }
 
     pub fn create_headless() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = request_adapter_with_fallback(&instance, None)?;
         let adapter_name = adapter.get_info().name;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -157,7 +163,7 @@ impl GpuContext {
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         }))
-        .map_err(|e| format!("Headless Device Fehler: {e}"))?;
+        .map_err(|e| format!("Headless Device Error: {e}"))?;
 
         Ok(Self {
             instance,
@@ -188,7 +194,8 @@ impl UiWindowSurface {
             .iter()
             .copied()
             .find(|f| !f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
 
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
@@ -208,7 +215,11 @@ impl UiWindowSurface {
             height: height.max(1),
             present_mode,
             desired_maximum_frame_latency: 1,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
         surface.configure(&gpu.device, &config);
@@ -646,7 +657,8 @@ impl VisualizerRenderer {
             .iter()
             .copied()
             .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
 
         let present_mode = pick_present_mode(&caps.present_modes, fps_mode);
         let config = wgpu::SurfaceConfiguration {
@@ -657,7 +669,11 @@ impl VisualizerRenderer {
             height: height.max(1),
             present_mode,
             desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
+            alpha_mode: caps
+                .alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
         surface.configure(&gpu.device, &config);

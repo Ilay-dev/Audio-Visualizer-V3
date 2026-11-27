@@ -1,4 +1,5 @@
 use crate::audio::{AudioSourceMode, SharedAudioState};
+use crate::i18n::{Language, tr};
 use crate::state::{
     AppState, AutoCycleFilter, FpsMode, PALETTES, PRESETS, PresetCategory, RenderScale,
     VisualizerMode,
@@ -11,21 +12,21 @@ use std::sync::Arc;
 use winit::window::ResizeDirection;
 
 // Strict monochrome palette (black, white, neutral grays only)
-const BG_CANVAS: Color32 = Color32::from_rgb(9, 9, 11);       // #09090B
-const BG_CARD: Color32 = Color32::from_rgb(14, 15, 18);       // #0E0F12
-const BG_MODAL: Color32 = Color32::from_rgb(17, 18, 22);      // #111216
-const BG_CONTROL: Color32 = Color32::from_rgb(22, 24, 29);    // #16181D
+const BG_CANVAS: Color32 = Color32::from_rgb(9, 9, 11); // #09090B
+const BG_CARD: Color32 = Color32::from_rgb(14, 15, 18); // #0E0F12
+const BG_MODAL: Color32 = Color32::from_rgb(17, 18, 22); // #111216
+const BG_CONTROL: Color32 = Color32::from_rgb(22, 24, 29); // #16181D
 const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(31, 33, 40);
 const BG_ROW_ACTIVE: Color32 = Color32::from_rgb(25, 27, 33); // #191B21
-const BG_CAPSULE: Color32 = Color32::from_rgb(11, 12, 15);    // #0B0C0F
+const BG_CAPSULE: Color32 = Color32::from_rgb(11, 12, 15); // #0B0C0F
 
-const BORDER_CARD: Color32 = Color32::from_rgb(28, 30, 36);   // #1C1E24
-const BORDER_CTRL: Color32 = Color32::from_rgb(38, 41, 50);   // #262932
+const BORDER_CARD: Color32 = Color32::from_rgb(28, 30, 36); // #1C1E24
+const BORDER_CTRL: Color32 = Color32::from_rgb(38, 41, 50); // #262932
 const BORDER_ACTIVE: Color32 = Color32::from_rgb(52, 56, 68); // #343844
 
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245);   // #F4F4F5
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245); // #F4F4F5
 const TEXT_SECONDARY: Color32 = Color32::from_rgb(142, 146, 158); // #8E929E
-const TEXT_MUTED: Color32 = Color32::from_rgb(99, 103, 115);      // #636773
+const TEXT_MUTED: Color32 = Color32::from_rgb(99, 103, 115); // #636773
 const PURE_WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 const BUTTON_LIGHT: Color32 = Color32::from_rgb(228, 228, 231);
 const CLOSE_HOVER_RED: Color32 = Color32::from_rgb(196, 43, 28);
@@ -57,6 +58,8 @@ pub struct UiState {
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
     pub beamer_menu_open: bool,
+    pub setup_pending: bool,
+    pub setup_selected_lang: Language,
 }
 
 impl Default for UiState {
@@ -66,6 +69,8 @@ impl Default for UiState {
             settings_open: false,
             settings_tab: SettingsTab::Audio,
             beamer_menu_open: false,
+            setup_pending: false,
+            setup_selected_lang: Language::German,
         }
     }
 }
@@ -82,42 +87,100 @@ pub struct UiActions {
     pub send_to_monitor: Option<(usize, bool)>,
     pub refresh_devices: bool,
     pub audio_source_changed: bool,
+    pub confirm_language: Option<Language>,
+}
+
+#[cfg(target_os = "linux")]
+fn read_first_existing_font(paths: &[&str]) -> Option<Vec<u8>> {
+    for p in paths {
+        if let Ok(bytes) = std::fs::read(p) {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 pub fn build_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    let mut regular_key: Option<String> = None;
+    let mut semibold_key: Option<String> = None;
 
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts
-            .font_data
-            .insert("segoe_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
-        if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-            fam.insert(0, "segoe_ui".to_owned());
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+            fonts
+                .font_data
+                .insert("ui_regular".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            regular_key = Some("ui_regular".to_owned());
+        }
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
+            fonts
+                .font_data
+                .insert("ui_semibold".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            semibold_key = Some("ui_semibold".to_owned());
+        }
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+            fonts
+                .font_data
+                .insert("ui_sym".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                fam.push("ui_sym".to_owned());
+            }
         }
     }
 
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
-        fonts
-            .font_data
-            .insert("segoe_sb".to_owned(), Arc::new(FontData::from_owned(bytes)));
+    #[cfg(target_os = "linux")]
+    {
+        const LINUX_REGULAR_CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/gnu-free/FreeSans.ttf",
+        ];
+        const LINUX_SEMIBOLD_CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        ];
+
+        if let Some(bytes) = read_first_existing_font(LINUX_REGULAR_CANDIDATES) {
+            fonts
+                .font_data
+                .insert("ui_regular".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            regular_key = Some("ui_regular".to_owned());
+        }
+        if let Some(bytes) = read_first_existing_font(LINUX_SEMIBOLD_CANDIDATES) {
+            fonts
+                .font_data
+                .insert("ui_semibold".to_owned(), Arc::new(FontData::from_owned(bytes)));
+            semibold_key = Some("ui_semibold".to_owned());
+        }
     }
 
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
-        fonts.font_data.insert(
-            "segoe_sym".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
+    if let Some(ref reg) = regular_key {
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-            fam.push("segoe_sym".to_owned());
+            fam.insert(0, reg.clone());
         }
     }
 
     let mut semibold_list = Vec::new();
-    if fonts.font_data.contains_key("segoe_sb") {
-        semibold_list.push("segoe_sb".to_owned());
+    if let Some(sb) = semibold_key {
+        semibold_list.push(sb);
     }
-    if fonts.font_data.contains_key("segoe_ui") {
-        semibold_list.push("segoe_ui".to_owned());
+    if let Some(reg) = regular_key {
+        semibold_list.push(reg);
     }
     if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
         for f in prop {
@@ -340,7 +403,6 @@ fn draw_custom_titlebar(
                 pos2((full.right() - right_w - 6.0).max(full.left() + 60.0), full.bottom()),
             );
 
-            // Brand mark + title
             paint_brand_circle(ui.painter(), pos2(full.left() + 18.0, full.center().y), viz_open);
             ui.painter().text(
                 pos2(full.left() + 34.0, full.center().y),
@@ -350,7 +412,6 @@ fn draw_custom_titlebar(
                 TEXT_PRIMARY,
             );
 
-            // Drag & double-click maximize area (avoid top 4px resize edge when unmaximized)
             let drag_inner = if is_maximized {
                 drag_rect
             } else {
@@ -363,11 +424,12 @@ fn draw_custom_titlebar(
             );
             if drag_resp.double_clicked() {
                 actions.win_toggle_maximize = true;
-            } else if drag_resp.hovered() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+            } else if drag_resp.hovered()
+                && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            {
                 actions.win_drag = true;
             }
 
-            // Right-aligned custom window buttons: Minimize, Maximize/Restore, Close
             let cy = full.center().y;
             let min_rect = Rect::from_center_size(
                 pos2(full.right() - btn_w * 2.5 - 6.0, cy),
@@ -400,7 +462,6 @@ fn draw_custom_titlebar(
 
             let p = ui.painter();
 
-            // Minimize (-)
             if min_resp.hovered() {
                 p.rect_filled(min_rect, 6.0, BG_CONTROL_HOVER);
             }
@@ -416,7 +477,6 @@ fn draw_custom_titlebar(
                 actions.win_minimize = true;
             }
 
-            // Maximize / Restore (square)
             if max_resp.hovered() {
                 p.rect_filled(max_rect, 6.0, BG_CONTROL_HOVER);
             }
@@ -441,7 +501,6 @@ fn draw_custom_titlebar(
                 actions.win_toggle_maximize = true;
             }
 
-            // Close (X)
             if cls_resp.hovered() {
                 p.rect_filled(cls_rect, 6.0, CLOSE_HOVER_RED);
             }
@@ -464,7 +523,6 @@ fn draw_custom_titlebar(
 fn handle_window_resize_borders(ctx: &egui::Context, is_maximized: bool, actions: &mut UiActions) {
     let screen = ctx.content_rect();
     if !is_maximized {
-        // Subtle 1px outer frame border
         let fg = ctx.layer_painter(egui::LayerId::new(
             Order::Foreground,
             egui::Id::from(egui::ViewportId::from_hash_of("outer_border")),
@@ -486,43 +544,64 @@ fn handle_window_resize_borders(ctx: &egui::Context, is_maximized: bool, actions
             ),
             (
                 "rz_ne",
-                Rect::from_min_max(pos2(screen.right() - b * 2.0, screen.top()), pos2(screen.right(), screen.top() + b * 2.0)),
+                Rect::from_min_max(
+                    pos2(screen.right() - b * 2.0, screen.top()),
+                    pos2(screen.right(), screen.top() + b * 2.0),
+                ),
                 ResizeDirection::NorthEast,
                 CursorIcon::ResizeNeSw,
             ),
             (
                 "rz_sw",
-                Rect::from_min_max(pos2(screen.left(), screen.bottom() - b * 2.0), pos2(screen.left() + b * 2.0, screen.bottom())),
+                Rect::from_min_max(
+                    pos2(screen.left(), screen.bottom() - b * 2.0),
+                    pos2(screen.left() + b * 2.0, screen.bottom()),
+                ),
                 ResizeDirection::SouthWest,
                 CursorIcon::ResizeNeSw,
             ),
             (
                 "rz_se",
-                Rect::from_min_max(pos2(screen.right() - b * 2.0, screen.bottom() - b * 2.0), screen.max),
+                Rect::from_min_max(
+                    pos2(screen.right() - b * 2.0, screen.bottom() - b * 2.0),
+                    screen.max,
+                ),
                 ResizeDirection::SouthEast,
                 CursorIcon::ResizeNwSe,
             ),
             (
                 "rz_n",
-                Rect::from_min_max(pos2(screen.left() + b * 2.0, screen.top()), pos2(screen.right() - b * 2.0, screen.top() + b)),
+                Rect::from_min_max(
+                    pos2(screen.left() + b * 2.0, screen.top()),
+                    pos2(screen.right() - b * 2.0, screen.top() + b),
+                ),
                 ResizeDirection::North,
                 CursorIcon::ResizeVertical,
             ),
             (
                 "rz_s",
-                Rect::from_min_max(pos2(screen.left() + b * 2.0, screen.bottom() - b), pos2(screen.right() - b * 2.0, screen.bottom())),
+                Rect::from_min_max(
+                    pos2(screen.left() + b * 2.0, screen.bottom() - b),
+                    pos2(screen.right() - b * 2.0, screen.bottom()),
+                ),
                 ResizeDirection::South,
                 CursorIcon::ResizeVertical,
             ),
             (
                 "rz_w",
-                Rect::from_min_max(pos2(screen.left(), screen.top() + b * 2.0), pos2(screen.left() + b, screen.bottom() - b * 2.0)),
+                Rect::from_min_max(
+                    pos2(screen.left(), screen.top() + b * 2.0),
+                    pos2(screen.left() + b, screen.bottom() - b * 2.0),
+                ),
                 ResizeDirection::West,
                 CursorIcon::ResizeHorizontal,
             ),
             (
                 "rz_e",
-                Rect::from_min_max(pos2(screen.right() - b, screen.top() + b * 2.0), pos2(screen.right(), screen.bottom() - b * 2.0)),
+                Rect::from_min_max(
+                    pos2(screen.right() - b, screen.top() + b * 2.0),
+                    pos2(screen.right(), screen.bottom() - b * 2.0),
+                ),
                 ResizeDirection::East,
                 CursorIcon::ResizeHorizontal,
             ),
@@ -550,6 +629,158 @@ fn handle_window_resize_borders(ctx: &egui::Context, is_maximized: bool, actions
 }
 
 // ---------------------------------------------------------------------------
+// One-Time First-Run Language Setup Screen (No in-app language toggle)
+// ---------------------------------------------------------------------------
+pub fn draw_language_setup_screen(
+    ui: &mut egui::Ui,
+    ui_state: &mut UiState,
+    is_maximized: bool,
+) -> UiActions {
+    let mut actions = UiActions::default();
+    ui.spacing_mut().window_margin = Margin::ZERO;
+
+    draw_custom_titlebar(ui, false, is_maximized, &mut actions);
+
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(16)))
+        .show(ui, |ui| {
+            let area = ui.available_rect_before_wrap();
+            ui.vertical_centered(|ui| {
+                let top_pad = ((area.height() - 320.0) * 0.45).max(16.0);
+                ui.add_space(top_pad);
+
+                    Frame::new()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0, BORDER_CARD))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(28))
+                        .show(ui, |ui| {
+                            ui.set_width(430.0);
+                            ui.vertical_centered(|ui| {
+                                let (icon_r, _) =
+                                    ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                                paint_brand_circle(ui.painter(), icon_r.center(), true);
+                                ui.add_space(10.0);
+
+                                ui.label(
+                                    RichText::new("Visualizer v3")
+                                        .font(semibold_font(22.0))
+                                        .color(PURE_WHITE),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Sprache auswählen  •  Choose your language")
+                                        .size(13.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                                ui.add_space(22.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                    for (lang, title, sub) in [
+                                        (
+                                            Language::German,
+                                            "Deutsch",
+                                            "Oberfläche & Presets\nauf Deutsch",
+                                        ),
+                                        (
+                                            Language::English,
+                                            "English",
+                                            "Interface & presets\nin English",
+                                        ),
+                                    ] {
+                                        let sel = ui_state.setup_selected_lang == lang;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(208.0, 88.0),
+                                            Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        let p = ui.painter();
+                                        if sel {
+                                            p.rect_filled(rect, 10.0, BG_ROW_ACTIVE);
+                                            p.rect_stroke(
+                                                rect,
+                                                10.0,
+                                                Stroke::new(1.2, BORDER_ACTIVE),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            let bar = Rect::from_min_size(
+                                                pos2(rect.left() + 1.5, rect.top() + 14.0),
+                                                vec2(3.0, rect.height() - 28.0),
+                                            );
+                                            p.rect_filled(bar, 1.5, PURE_WHITE);
+                                        } else {
+                                            p.rect_filled(
+                                                rect,
+                                                10.0,
+                                                if resp.hovered() {
+                                                    BG_CONTROL_HOVER
+                                                } else {
+                                                    BG_CONTROL
+                                                },
+                                            );
+                                            p.rect_stroke(
+                                                rect,
+                                                10.0,
+                                                Stroke::new(1.0, BORDER_CTRL),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+
+                                        p.text(
+                                            pos2(rect.center().x, rect.top() + 26.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            title,
+                                            semibold_font(15.5),
+                                            if sel { PURE_WHITE } else { TEXT_PRIMARY },
+                                        );
+                                        p.text(
+                                            pos2(rect.center().x, rect.top() + 56.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            sub,
+                                            FontId::proportional(11.5),
+                                            if sel { TEXT_SECONDARY } else { TEXT_MUTED },
+                                        );
+
+                                        if resp.clicked() {
+                                            ui_state.setup_selected_lang = lang;
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(24.0);
+                                let confirm_label = match ui_state.setup_selected_lang {
+                                    Language::German => "Weiter",
+                                    Language::English => "Continue",
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(confirm_label)
+                                                .font(semibold_font(13.5))
+                                                .color(BG_CANVAS),
+                                        )
+                                        .fill(PURE_WHITE)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(9))
+                                        .min_size(vec2(170.0, 38.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.confirm_language = Some(ui_state.setup_selected_lang);
+                                }
+                            });
+                        });
+            });
+        });
+
+    handle_window_resize_borders(ui.ctx(), is_maximized, &mut actions);
+    actions
+}
+
+// ---------------------------------------------------------------------------
 // Clean 2-Card Layout (Custom Titlebar + Left Sidebar + Main Preset Area)
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
@@ -567,10 +798,8 @@ pub fn draw_control_panel(
     let mut actions = UiActions::default();
     ui.spacing_mut().window_margin = Margin::ZERO;
 
-    // 0. Custom Frameless Top Bar
     draw_custom_titlebar(ui, viz_open, is_maximized, &mut actions);
 
-    // 1. Left Sidebar (238px)
     egui::Panel::left("left_sidebar")
         .exact_size(238.0)
         .resizable(false)
@@ -600,7 +829,6 @@ pub fn draw_control_panel(
                 });
         });
 
-    // 2. Main Area
     egui::CentralPanel::default()
         .frame(
             Frame::new()
@@ -619,7 +847,6 @@ pub fn draw_control_panel(
                 });
         });
 
-    // 3. Minimal Centered Settings Modal
     if ui_state.settings_open {
         draw_settings_modal(
             ui.ctx(),
@@ -631,9 +858,7 @@ pub fn draw_control_panel(
         );
     }
 
-    // 4. Frameless 8-direction resize handles
     handle_window_resize_borders(ui.ctx(), is_maximized, &mut actions);
-
     actions
 }
 
@@ -648,14 +873,14 @@ fn draw_sidebar(
     monitors: &[MonitorDesc],
     actions: &mut UiActions,
 ) {
-    // Primary Visualizer Window Launch / Close Button
+    let s = tr(state.language);
     let w = ui.available_width();
     let launch_fill = if viz_open { BG_CONTROL } else { PURE_WHITE };
     let launch_fg = if viz_open { TEXT_PRIMARY } else { BG_CANVAS };
     let launch_label = if viz_open {
-        "Visualizer schließen"
+        s.close_visualizer
     } else {
-        "Visualizer starten"
+        s.start_visualizer
     };
     if ui
         .add(
@@ -682,7 +907,7 @@ fn draw_sidebar(
         ui.add_space(6.0);
         if pill_button(
             ui,
-            if viz_fullscreen { "Vollbild beenden" } else { "Vollbild (F)" },
+            if viz_fullscreen { s.exit_fullscreen } else { s.enter_fullscreen },
             viz_fullscreen,
             w,
             28.0,
@@ -695,7 +920,7 @@ fn draw_sidebar(
 
     if monitors.len() > 1 {
         ui.add_space(6.0);
-        if pill_button(ui, "Auf Beamer senden ▾", ui_state.beamer_menu_open, w, 26.0).clicked() {
+        if pill_button(ui, s.send_to_display, ui_state.beamer_menu_open, w, 26.0).clicked() {
             ui_state.beamer_menu_open = !ui_state.beamer_menu_open;
         }
         if ui_state.beamer_menu_open {
@@ -709,13 +934,13 @@ fn draw_sidebar(
                     for m in monitors {
                         ui.label(RichText::new(&m.label).size(11.0).color(TEXT_SECONDARY));
                         ui.horizontal(|ui| {
-                            if ui.small_button("Fenster").clicked() {
+                            if ui.small_button(s.monitor_window).clicked() {
                                 if !viz_open {
                                     actions.toggle_visualizer = true;
                                 }
                                 actions.send_to_monitor = Some((m.index, false));
                             }
-                            if ui.small_button("Direkt Vollbild").clicked() {
+                            if ui.small_button(s.monitor_fullscreen).clicked() {
                                 if !viz_open {
                                     actions.toggle_visualizer = true;
                                 }
@@ -729,7 +954,7 @@ fn draw_sidebar(
 
     ui.add_space(16.0);
     ui.label(
-        RichText::new("PRESETS")
+        RichText::new(s.section_presets)
             .font(semibold_font(10.5))
             .color(TEXT_MUTED),
     );
@@ -740,11 +965,11 @@ fn draw_sidebar(
     let party_n = PRESETS.iter().filter(|p| p.category == PresetCategory::Party).count();
 
     for (view, label, count) in [
-        (UiView::AllPresets, "Alle", PRESETS.len()),
-        (UiView::Subtle, "Subtil", subtle_n),
-        (UiView::Atmospheric, "Stimmungsvoll", atmo_n),
-        (UiView::Party, "Party", party_n),
-        (UiView::CustomMix, "Eigener Mix", VisualizerMode::ALL.len()),
+        (UiView::AllPresets, s.nav_all, PRESETS.len()),
+        (UiView::Subtle, s.nav_subtle, subtle_n),
+        (UiView::Atmospheric, s.nav_atmospheric, atmo_n),
+        (UiView::Party, s.nav_party, party_n),
+        (UiView::CustomMix, s.nav_custom, VisualizerMode::ALL.len()),
     ] {
         let selected = ui_state.active_view == view;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
@@ -756,7 +981,10 @@ fn draw_sidebar(
         if selected {
             painter.rect_filled(rect, 7.0, BG_ROW_ACTIVE);
             painter.rect_stroke(rect, 7.0, Stroke::new(1.0, BORDER_ACTIVE), egui::StrokeKind::Inside);
-            let bar = Rect::from_min_size(pos2(rect.left() + 1.0, rect.top() + 7.0), vec2(2.5, rect.height() - 14.0));
+            let bar = Rect::from_min_size(
+                pos2(rect.left() + 1.0, rect.top() + 7.0),
+                vec2(2.5, rect.height() - 14.0),
+            );
             painter.rect_filled(bar, 1.5, PURE_WHITE);
         } else if resp.hovered() {
             painter.rect_filled(rect, 7.0, Color32::from_rgb(20, 22, 27));
@@ -787,9 +1015,8 @@ fn draw_sidebar(
     ui.separator();
     ui.add_space(10.0);
 
-    // Compact Audio Section
     ui.label(
-        RichText::new("AUDIO")
+        RichText::new(s.section_audio)
             .font(semibold_font(10.5))
             .color(TEXT_MUTED),
     );
@@ -800,9 +1027,9 @@ fn draw_sidebar(
         ui,
         &mut mode_cur,
         &[
-            (AudioSourceMode::SystemLoopback, "System"),
-            (AudioSourceMode::Microphone, "Mikro"),
-            (AudioSourceMode::DemoBeat, "Demo"),
+            (AudioSourceMode::SystemLoopback, s.audio_system),
+            (AudioSourceMode::Microphone, s.audio_mic),
+            (AudioSourceMode::DemoBeat, s.audio_demo),
         ],
         23.0,
     ) {
@@ -819,19 +1046,19 @@ fn draw_sidebar(
             AudioSourceMode::DemoBeat => &audio_state.devices_loopback,
         };
         let current_label = match &state.audio_config.device_id {
-            None => "Standardgerät".to_string(),
+            None => s.default_device.to_string(),
             Some(id) => devices
                 .iter()
                 .find(|d| &d.id == id)
                 .map(|d| d.name.clone())
-                .unwrap_or_else(|| "Standardgerät".to_string()),
+                .unwrap_or_else(|| s.default_device.to_string()),
         };
         egui::ComboBox::from_id_salt("sidebar_audio_dev")
             .selected_text(current_label)
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(state.audio_config.device_id.is_none(), "Standardgerät")
+                    .selectable_label(state.audio_config.device_id.is_none(), s.default_device)
                     .clicked()
                 {
                     state.audio_config.device_id = None;
@@ -847,7 +1074,6 @@ fn draw_sidebar(
             });
     }
 
-    // Minimal 18-bar monochrome audio level meter
     ui.add_space(8.0);
     let (spec_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     {
@@ -873,10 +1099,9 @@ fn draw_sidebar(
 
     ui.add_space(8.0);
     let sw = (ui.available_width() - 106.0).max(60.0);
-    monochrome_slider(ui, &mut state.dsp_params.gain, 0.2..=3.0, "Empfindlichkeit", sw, false);
-    monochrome_slider(ui, &mut state.brightness, 0.3..=1.6, "Helligkeit", sw, false);
+    monochrome_slider(ui, &mut state.dsp_params.gain, 0.2..=3.0, s.slider_sensitivity, sw, false);
+    monochrome_slider(ui, &mut state.brightness, 0.3..=1.6, s.slider_brightness, sw, false);
 
-    // Quiet borderless Einstellungen link at bottom (Rustify style)
     let rem = (ui.available_height() - 32.0).max(6.0);
     ui.add_space(rem);
     let (set_rect, set_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
@@ -893,7 +1118,7 @@ fn draw_sidebar(
     ui.painter().text(
         pos2(set_rect.left() + 30.0, set_rect.center().y),
         egui::Align2::LEFT_CENTER,
-        "Einstellungen",
+        s.settings,
         FontId::proportional(12.5),
         set_col,
     );
@@ -903,15 +1128,15 @@ fn draw_sidebar(
 }
 
 fn draw_main_content(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState) {
+    let s = tr(state.language);
     let view_title = match ui_state.active_view {
-        UiView::AllPresets => "Alle Presets",
-        UiView::Subtle => "Subtil & Chill",
-        UiView::Atmospheric => "Stimmungsvoll",
-        UiView::Party => "Party & Energie",
-        UiView::CustomMix => "Eigener Mix",
+        UiView::AllPresets => s.view_all,
+        UiView::Subtle => s.view_subtle,
+        UiView::Atmospheric => s.view_atmospheric,
+        UiView::Party => s.view_party,
+        UiView::CustomMix => s.view_custom,
     };
 
-    // Ultra-clean Header Bar
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(view_title)
@@ -920,11 +1145,11 @@ fn draw_main_content(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState
         );
 
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if pill_button(ui, "Auto-Wechsel", state.auto_cycle_enabled, 102.0, 28.0).clicked() {
+            if pill_button(ui, s.auto_cycle, state.auto_cycle_enabled, 102.0, 28.0).clicked() {
                 state.auto_cycle_enabled = !state.auto_cycle_enabled;
             }
             if state.auto_cycle_enabled {
-                if pill_button(ui, "Weiter", false, 68.0, 28.0).clicked() {
+                if pill_button(ui, s.skip_next, false, 68.0, 28.0).clicked() {
                     state.step_preset(1);
                 }
                 monochrome_slider(
@@ -938,9 +1163,9 @@ fn draw_main_content(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState
             }
             if pill_button(
                 ui,
-                if state.paused { "Weiter" } else { "Pause" },
+                if state.paused { s.resume } else { s.pause },
                 state.paused,
-                64.0,
+                68.0,
                 28.0,
             )
             .clicked()
@@ -962,6 +1187,7 @@ fn draw_main_content(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState
 }
 
 fn draw_preset_grid(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState) {
+    let lang = state.language;
     let presets: Vec<(usize, &crate::state::Preset)> = PRESETS
         .iter()
         .enumerate()
@@ -994,7 +1220,12 @@ fn draw_preset_grid(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState)
                         let p = ui.painter();
                         if is_active {
                             p.rect_filled(rect, 9.0, BG_ROW_ACTIVE);
-                            p.rect_stroke(rect, 9.0, Stroke::new(1.0, BORDER_ACTIVE), egui::StrokeKind::Inside);
+                            p.rect_stroke(
+                                rect,
+                                9.0,
+                                Stroke::new(1.0, BORDER_ACTIVE),
+                                egui::StrokeKind::Inside,
+                            );
                             let bar = Rect::from_min_size(
                                 pos2(rect.left() + 1.0, rect.top() + 9.0),
                                 vec2(2.5, rect.height() - 18.0),
@@ -1010,7 +1241,12 @@ fn draw_preset_grid(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState)
                                     BG_CONTROL
                                 },
                             );
-                            p.rect_stroke(rect, 9.0, Stroke::new(1.0, BORDER_CARD), egui::StrokeKind::Inside);
+                            p.rect_stroke(
+                                rect,
+                                9.0,
+                                Stroke::new(1.0, BORDER_CARD),
+                                egui::StrokeKind::Inside,
+                            );
                         }
 
                         let text_x = rect.left() + 14.0;
@@ -1022,14 +1258,14 @@ fn draw_preset_grid(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState)
                         cp.text(
                             pos2(text_x, rect.center().y - 8.5),
                             egui::Align2::LEFT_CENTER,
-                            preset.name,
+                            preset.name_for(lang),
                             semibold_font(13.5),
                             if is_active { PURE_WHITE } else { TEXT_PRIMARY },
                         );
                         cp.text(
                             pos2(text_x, rect.center().y + 9.5),
                             egui::Align2::LEFT_CENTER,
-                            preset.description,
+                            preset.desc_for(lang),
                             FontId::proportional(11.5),
                             TEXT_MUTED,
                         );
@@ -1045,11 +1281,14 @@ fn draw_preset_grid(ui: &mut egui::Ui, state: &mut AppState, ui_state: &UiState)
 }
 
 fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
+    let lang = state.language;
+    let s = tr(lang);
+
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.label(
-                RichText::new("VISUALIZER-MODUS")
+                RichText::new(s.viz_mode_header)
                     .font(semibold_font(10.5))
                     .color(TEXT_MUTED),
             );
@@ -1064,7 +1303,9 @@ fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for &m in chunk {
-                        if pill_button(ui, m.name(), state.active_mode == m, btn_w, 30.0).clicked() {
+                        if pill_button(ui, m.name_for(lang), state.active_mode == m, btn_w, 30.0)
+                            .clicked()
+                        {
                             state.set_mode(m);
                         }
                     }
@@ -1074,7 +1315,7 @@ fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
 
             ui.add_space(14.0);
             ui.label(
-                RichText::new("FARBPALETTE (VISUALIZER)")
+                RichText::new(s.palette_header)
                     .font(semibold_font(10.5))
                     .color(TEXT_MUTED),
             );
@@ -1104,7 +1345,12 @@ fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
                             },
                         );
                         if !sel {
-                            p.rect_stroke(r, 8.0, Stroke::new(1.0, BORDER_CTRL), egui::StrokeKind::Inside);
+                            p.rect_stroke(
+                                r,
+                                8.0,
+                                Stroke::new(1.0, BORDER_CTRL),
+                                egui::StrokeKind::Inside,
+                            );
                         }
                         let dot_col = Color32::from_rgb(
                             (pal.primary[0] * 255.0) as u8,
@@ -1115,7 +1361,7 @@ fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
                         p.text(
                             pos2(r.left() + 26.0, r.center().y),
                             egui::Align2::LEFT_CENTER,
-                            pal.name,
+                            pal.name_for(lang),
                             if sel { semibold_font(12.0) } else { FontId::proportional(12.0) },
                             if sel { BG_CANVAS } else { TEXT_PRIMARY },
                         );
@@ -1129,17 +1375,17 @@ fn draw_custom_mix_view(ui: &mut egui::Ui, state: &mut AppState) {
 
             ui.add_space(14.0);
             ui.label(
-                RichText::new("FEINTUNING")
+                RichText::new(s.fine_tuning_header)
                     .font(semibold_font(10.5))
                     .color(TEXT_MUTED),
             );
             ui.add_space(6.0);
             let sw = (avail_w * 0.45).clamp(140.0, 260.0);
-            monochrome_slider(ui, &mut state.speed, 0.2..=2.5, "Geschwindigkeit", sw, false);
-            monochrome_slider(ui, &mut state.reactivity, 0.2..=2.5, "Reaktivität", sw, false);
-            monochrome_slider(ui, &mut state.glow, 0.2..=2.0, "Glow", sw, false);
-            monochrome_slider(ui, &mut state.trail_decay, 0.0..=0.90, "Nachleuchten", sw, false);
-            monochrome_slider(ui, &mut state.hue_shift, -3.14..=3.14, "Farbton-Shift", sw, false);
+            monochrome_slider(ui, &mut state.speed, 0.2..=2.5, s.slider_speed, sw, false);
+            monochrome_slider(ui, &mut state.reactivity, 0.2..=2.5, s.slider_reactivity, sw, false);
+            monochrome_slider(ui, &mut state.glow, 0.2..=2.0, s.slider_glow, sw, false);
+            monochrome_slider(ui, &mut state.trail_decay, 0.0..=0.90, s.slider_trail, sw, false);
+            monochrome_slider(ui, &mut state.hue_shift, -3.14..=3.14, s.slider_hue, sw, false);
         });
 }
 
@@ -1151,6 +1397,7 @@ fn draw_settings_modal(
     gpu_name: &str,
     actions: &mut UiActions,
 ) {
+    let s = tr(state.language);
     let screen = ctx.content_rect();
     egui::Area::new(egui::Id::from(egui::ViewportId::from_hash_of(
         "settings_backdrop",
@@ -1182,7 +1429,7 @@ fn draw_settings_modal(
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Einstellungen")
+                        RichText::new(s.settings)
                             .font(semibold_font(18.0))
                             .color(PURE_WHITE),
                     );
@@ -1198,9 +1445,9 @@ fn draw_settings_modal(
                     ui,
                     &mut ui_state.settings_tab,
                     &[
-                        (SettingsTab::Audio, "Audio"),
-                        (SettingsTab::Performance, "Performance"),
-                        (SettingsTab::Beamer, "Beamer & Tasten"),
+                        (SettingsTab::Audio, s.tab_audio),
+                        (SettingsTab::Performance, s.tab_performance),
+                        (SettingsTab::Beamer, s.tab_display_keys),
                     ],
                     28.0,
                 );
@@ -1208,16 +1455,13 @@ fn draw_settings_modal(
 
                 match ui_state.settings_tab {
                     SettingsTab::Audio => {
-                        ui.checkbox(
-                            &mut state.dsp_params.agc_enabled,
-                            "Auto-Gain (AGC) für konstanten Party-Pegel",
-                        );
+                        ui.checkbox(&mut state.dsp_params.agc_enabled, s.agc_label);
                         ui.add_space(8.0);
                         monochrome_slider(
                             ui,
                             &mut state.dsp_params.bass_boost,
                             0.5..=2.2,
-                            "Bass-Boost",
+                            s.bass_boost,
                             260.0,
                             false,
                         );
@@ -1225,31 +1469,27 @@ fn draw_settings_modal(
                             ui,
                             &mut state.dsp_params.smoothing,
                             0.1..=0.9,
-                            "Glättung",
+                            s.smoothing,
                             260.0,
                             false,
                         );
                         ui.add_space(10.0);
-                        if pill_button(ui, "Audiogeräte neu einlesen", false, 180.0, 28.0).clicked()
-                        {
+                        if pill_button(ui, s.refresh_devices, false, 180.0, 28.0).clicked() {
                             actions.refresh_devices = true;
                         }
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new(&audio_state.status_text)
+                            RichText::new(audio_state.status.format(state.language))
                                 .size(11.5)
                                 .color(TEXT_MUTED),
                         );
                     }
                     SettingsTab::Performance => {
-                        ui.checkbox(
-                            &mut state.low_end_mode,
-                            "Low-End Modus (reduziert Shader-Last für schwache PCs)",
-                        );
+                        ui.checkbox(&mut state.low_end_mode, s.low_end_label);
                         ui.add_space(12.0);
 
                         ui.label(
-                            RichText::new("RENDER-AUFLÖSUNG (BEAMER-FENSTER)")
+                            RichText::new(s.render_res_header)
                                 .font(semibold_font(10.5))
                                 .color(TEXT_MUTED),
                         );
@@ -1258,17 +1498,17 @@ fn draw_settings_modal(
                             ui,
                             &mut state.render_scale,
                             &[
-                                (RenderScale::Low35, "35% (Low-End)"),
-                                (RenderScale::Low50, "50% (Spar)"),
-                                (RenderScale::Balanced75, "75% (Optimal)"),
-                                (RenderScale::Native100, "100%"),
+                                (RenderScale::Low35, s.scale_35),
+                                (RenderScale::Low50, s.scale_50),
+                                (RenderScale::Balanced75, s.scale_75),
+                                (RenderScale::Native100, s.scale_100),
                             ],
                             28.0,
                         );
 
                         ui.add_space(14.0);
                         ui.label(
-                            RichText::new("BILDRATE")
+                            RichText::new(s.fps_header)
                                 .font(semibold_font(10.5))
                                 .color(TEXT_MUTED),
                         );
@@ -1277,16 +1517,16 @@ fn draw_settings_modal(
                             ui,
                             &mut state.fps_mode,
                             &[
-                                (FpsMode::VSync, "VSync"),
-                                (FpsMode::Cap60, "60 FPS"),
-                                (FpsMode::Eco30, "30 FPS (Akku)"),
+                                (FpsMode::VSync, s.fps_vsync),
+                                (FpsMode::Cap60, s.fps_60),
+                                (FpsMode::Eco30, s.fps_30),
                             ],
                             28.0,
                         );
 
                         ui.add_space(14.0);
                         ui.label(
-                            RichText::new("AUTO-WECHSEL FILTER")
+                            RichText::new(s.auto_filter_header)
                                 .font(semibold_font(10.5))
                                 .color(TEXT_MUTED),
                         );
@@ -1295,9 +1535,9 @@ fn draw_settings_modal(
                             ui,
                             &mut state.auto_cycle_filter,
                             &[
-                                (AutoCycleFilter::All, "Alle"),
-                                (AutoCycleFilter::SubtleOnly, "Nur Subtil"),
-                                (AutoCycleFilter::PartyOnly, "Nur Party"),
+                                (AutoCycleFilter::All, s.filter_all),
+                                (AutoCycleFilter::SubtleOnly, s.filter_subtle),
+                                (AutoCycleFilter::PartyOnly, s.filter_party),
                             ],
                             26.0,
                         );
@@ -1310,12 +1550,7 @@ fn draw_settings_modal(
                         );
                     }
                     SettingsTab::Beamer => {
-                        for (key, desc) in [
-                            ("F / F11 / Doppelklick", "Vollbild auf aktuellem Monitor ein/aus"),
-                            ("ESC", "Vollbild beenden"),
-                            ("Leertaste", "Pause / Weiter"),
-                            ("Pfeil Links / Rechts", "Preset wechseln"),
-                        ] {
+                        for (key, desc) in s.shortcuts {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("{key:<24}"))
@@ -1335,7 +1570,7 @@ fn draw_settings_modal(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Fertig")
+                                    RichText::new(s.done)
                                         .font(semibold_font(12.5))
                                         .color(BG_CANVAS),
                                 )

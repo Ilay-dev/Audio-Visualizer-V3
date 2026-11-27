@@ -1,7 +1,7 @@
 ; Visualizer v3 Windows System Installer (Inno Setup 6)
 
 #define MyAppName "Visualizer v3"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.1.0"
 #define MyAppPublisher "Visualizer v3"
 #define MyAppExeName "Visualizer-v3.exe"
 

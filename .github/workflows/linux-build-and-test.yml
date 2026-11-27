@@ -1,0 +1,240 @@
+name: Linux Build & Multi-Distro Test (Ubuntu, Mint, Arch)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'installer/**'
+  workflow_dispatch:
+
+jobs:
+  build-deb-and-tarball:
+    name: Build Ubuntu/Mint .deb & Portable Linux
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libpulse-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            pkg-config \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            desktop-file-utils \
+            pulseaudio \
+            xvfb
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run unit tests (release)
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build .deb package for Ubuntu & Linux Mint
+        run: |
+          chmod +x packaging/deb/build-deb.sh packaging/linux/install.sh packaging/linux/uninstall.sh
+          ./packaging/deb/build-deb.sh target/release/Visualizer-v3 dist
+
+      - name: Build portable .tar.gz bundle
+        run: |
+          mkdir -p dist/portable/Visualizer-v3
+          cp target/release/Visualizer-v3 dist/portable/Visualizer-v3/visualizer-v3
+          chmod 755 dist/portable/Visualizer-v3/visualizer-v3
+          cp packaging/linux/visualizer-v3.desktop dist/portable/Visualizer-v3/
+          cp assets/icon.png dist/portable/Visualizer-v3/visualizer-v3.png
+          cp packaging/linux/install.sh dist/portable/Visualizer-v3/
+          cp packaging/linux/uninstall.sh dist/portable/Visualizer-v3/
+          cp README.md dist/portable/Visualizer-v3/
+          tar -C dist/portable -czf dist/Visualizer-v3-3.1.0-linux-x86_64.tar.gz Visualizer-v3
+          ls -lh dist/*.deb dist/*.tar.gz
+
+      - name: Upload Ubuntu/Mint .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-mint-deb
+          path: dist/visualizer-v3_3.1.0_ubuntu-mint_amd64.deb
+          if-no-files-found: error
+
+      - name: Upload portable Linux bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-portable
+          path: dist/Visualizer-v3-3.1.0-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  test-ubuntu-and-mint:
+    name: Test on ${{ matrix.label }}
+    needs: build-deb-and-tarball
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Ubuntu 22.04 LTS
+            image: ubuntu:22.04
+          - label: Ubuntu 24.04 LTS
+            image: ubuntu:24.04
+          - label: Linux Mint 21.3
+            image: linuxmintd/mint21.3-amd64:latest
+          - label: Linux Mint 22
+            image: linuxmintd/mint22-amd64:latest
+    steps:
+      - name: Download .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-mint-deb
+          path: /tmp/pkg
+
+      - name: Install .deb and runtime test tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            /tmp/pkg/visualizer-v3_3.1.0_ubuntu-mint_amd64.deb \
+            mesa-vulkan-drivers \
+            libgl1-mesa-dri \
+            pulseaudio \
+            xvfb \
+            desktop-file-utils \
+            fonts-dejavu-core
+
+      - name: Verify shared libraries and desktop entry
+        run: |
+          cat /etc/os-release
+          ldd /usr/bin/visualizer-v3
+          if ldd /usr/bin/visualizer-v3 | grep -q "not found"; then
+            echo "Missing shared libraries!" >&2
+            exit 1
+          fi
+          desktop-file-validate /usr/share/applications/visualizer-v3.desktop
+          test -s /usr/share/icons/hicolor/256x256/apps/visualizer-v3.png
+
+      - name: Verify GPU shaders & all 12 modes (normal + low-end)
+        run: |
+          /usr/bin/visualizer-v3 --self-test
+
+      - name: Verify PulseAudio system loopback, mic, DemoBeat, and Xvfb Dual-Window UI
+        run: |
+          id -u tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+          su - tester -c '
+            set -euo pipefail
+            export XDG_RUNTIME_DIR="/tmp/runtime-tester"
+            mkdir -p "$XDG_RUNTIME_DIR"
+            chmod 700 "$XDG_RUNTIME_DIR"
+            pulseaudio --daemonize=yes --exit-idle-time=-1 --disallow-module-loading=false
+            trap "pulseaudio --kill || true" EXIT
+            sleep 1
+            pactl load-module module-null-sink sink_name=test_speakers sink_properties=device.description=Test_Speakers
+            pactl set-default-sink test_speakers
+            pactl load-module module-null-source source_name=test_mic source_properties=device.description=Test_Mic
+            pactl set-default-source test_mic
+            /usr/bin/visualizer-v3 --audio-test
+            xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/visualizer-v3 --smoke-ui
+          '
+
+  build-and-test-arch:
+    name: Build & Test on Arch Linux
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arch build, graphics, audio & test dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel \
+            rust \
+            pkgconf \
+            libpulse \
+            libxkbcommon \
+            vulkan-icd-loader \
+            vulkan-swrast \
+            mesa \
+            wayland \
+            libx11 \
+            libxcursor \
+            libxrandr \
+            libxi \
+            pulseaudio \
+            xorg-server-xvfb \
+            desktop-file-utils \
+            ttf-dejavu \
+            hicolor-icon-theme
+
+      - name: Build .pkg.tar.zst, run Cargo tests & install package cleanly
+        run: |
+          chmod +x packaging/deb/build-deb.sh packaging/linux/install.sh packaging/linux/uninstall.sh
+          useradd -m -s /bin/bash builder
+          mkdir -p /build/arch-pkg dist
+          cp packaging/arch/PKGBUILD /build/arch-pkg/
+          chown -R builder:builder "$GITHUB_WORKSPACE" /build/arch-pkg dist
+          su - builder -c "
+            set -euo pipefail
+            cd '$GITHUB_WORKSPACE'
+            cargo test --release --locked
+            export VISUALIZER_SRC_DIR='$GITHUB_WORKSPACE'
+            export CARGO_TARGET_DIR='$GITHUB_WORKSPACE/target'
+            cd /build/arch-pkg
+            makepkg -f --noconfirm --nodeps
+            cp visualizer-v3-*.pkg.tar.zst '$GITHUB_WORKSPACE/dist/'
+          "
+          pacman -U --noconfirm dist/visualizer-v3-3.1.0-1-x86_64.pkg.tar.zst
+
+      - name: Verify Arch libraries, desktop entry, 12 GPU modes, PulseAudio & Dual-Window Xvfb UI
+        run: |
+          cat /etc/os-release
+          ldd /usr/bin/visualizer-v3
+          if ldd /usr/bin/visualizer-v3 | grep -q "not found"; then
+            echo "Missing shared libraries!" >&2
+            exit 1
+          fi
+          desktop-file-validate /usr/share/applications/visualizer-v3.desktop
+          test -s /usr/share/icons/hicolor/256x256/apps/visualizer-v3.png
+          /usr/bin/visualizer-v3 --self-test
+          su - builder -c '
+            set -euo pipefail
+            export XDG_RUNTIME_DIR="/tmp/runtime-builder"
+            mkdir -p "$XDG_RUNTIME_DIR"
+            chmod 700 "$XDG_RUNTIME_DIR"
+            pulseaudio --daemonize=yes --exit-idle-time=-1
+            trap "pulseaudio --kill || true" EXIT
+            sleep 1
+            pactl load-module module-null-sink sink_name=test_speakers sink_properties=device.description=Test_Speakers
+            pactl set-default-sink test_speakers
+            pactl load-module module-null-source source_name=test_mic source_properties=device.description=Test_Mic
+            pactl set-default-source test_mic
+            /usr/bin/visualizer-v3 --audio-test
+            xvfb-run -a -s "-screen 0 1280x800x24" /usr/bin/visualizer-v3 --smoke-ui
+          '
+
+      - name: Upload Arch Linux package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-pkg
+          path: |
+            dist/visualizer-v3-3.1.0-1-x86_64.pkg.tar.zst
+            packaging/arch/PKGBUILD
+          if-no-files-found: error

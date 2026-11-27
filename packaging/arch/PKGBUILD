@@ -1,0 +1,36 @@
+# Maintainer: Ilay-dev <198810265+Ilay-dev@users.noreply.github.com>
+pkgname=visualizer-v3
+pkgver=3.1.0
+pkgrel=1
+pkgdesc="Real-time dual-window Audio Visualizer for Linux (PulseAudio/PipeWire + wgpu)"
+arch=('x86_64')
+url="https://github.com/Ilay-dev/Audio-Visualizer-V3"
+license=('MIT')
+depends=(
+  'libpulse'
+  'libxkbcommon'
+  'vulkan-icd-loader'
+  'hicolor-icon-theme'
+)
+optdepends=(
+  'pipewire-pulse: recommended low-latency system audio & microphone backend'
+  'vulkan-driver: GPU hardware acceleration'
+  'libgl: OpenGL/GLES fallback renderer'
+)
+makedepends=('cargo' 'pkgconf')
+
+build() {
+  local root_dir="${VISUALIZER_SRC_DIR:-$startdir/../..}"
+  cd "$root_dir"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$startdir/target}"
+  cargo build --release --locked
+}
+
+package() {
+  local root_dir="${VISUALIZER_SRC_DIR:-$startdir/../..}"
+  local target_dir="${CARGO_TARGET_DIR:-$startdir/target}"
+  install -Dm755 "$target_dir/release/Visualizer-v3" "$pkgdir/usr/bin/visualizer-v3"
+  install -Dm644 "$root_dir/packaging/linux/visualizer-v3.desktop" "$pkgdir/usr/share/applications/visualizer-v3.desktop"
+  install -Dm644 "$root_dir/assets/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/visualizer-v3.png"
+  install -Dm644 "$root_dir/README.md" "$pkgdir/usr/share/doc/visualizer-v3/README.md"
+}
