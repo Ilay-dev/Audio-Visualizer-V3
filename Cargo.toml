@@ -1,6 +1,6 @@
 [package]
 name = "visualizer-v3"
-version = "3.1.0"
+version = "3.1.1"
 edition = "2024"
 description = "Visualizer v3 — Real-Time Audio Visualizer for Windows & Linux"
 

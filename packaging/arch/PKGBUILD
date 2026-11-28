@@ -1,6 +1,6 @@
 # Maintainer: Ilay-dev <198810265+Ilay-dev@users.noreply.github.com>
 pkgname=visualizer-v3
-pkgver=3.1.0
+pkgver=3.1.1
 pkgrel=1
 pkgdesc="Real-time dual-window Audio Visualizer for Linux (PulseAudio/PipeWire + wgpu)"
 arch=('x86_64')

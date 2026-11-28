@@ -664,6 +664,7 @@ impl Default for AppState {
                 smoothing: 0.62,
                 bass_boost: initial.bass_boost,
                 agc_enabled: true,
+                mic_mode: false,
             },
             selected_preset: Some(9),
             active_mode: initial.mode,

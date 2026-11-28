@@ -15,18 +15,18 @@ Alle fertigen Pakete stehen unter [Releases](https://github.com/Ilay-dev/Audio-V
 ### Ubuntu & Linux Mint (`.deb`)
 ```bash
 sudo apt update
-sudo apt install ./visualizer-v3_3.1.0_ubuntu-mint_amd64.deb
+sudo apt install ./visualizer-v3_3.1.1_ubuntu-mint_amd64.deb
 ```
 
 ### Arch Linux (`.pkg.tar.zst`)
 ```bash
-sudo pacman -U ./visualizer-v3-3.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./visualizer-v3-3.1.1-1-x86_64.pkg.tar.zst
 ```
 *(Alternativ lokal aus dem Repo bauen mit `packaging/arch/PKGBUILD` über `makepkg -si`.)*
 
 ### Portable Linux (`.tar.gz`)
 ```bash
-tar -xzf Visualizer-v3-3.1.0-linux-x86_64.tar.gz
+tar -xzf Visualizer-v3-3.1.1-linux-x86_64.tar.gz
 cd Visualizer-v3
 ./install.sh   # Installiert lokal (~/.local) oder systemweit mit sudo (/usr/local)
 ```

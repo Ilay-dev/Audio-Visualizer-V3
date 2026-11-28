@@ -411,6 +411,7 @@ impl PulseStageApp {
             }
         }
 
+        self.state.dsp_params.mic_mode = self.state.audio_config.mode == AudioSourceMode::Microphone;
         if let Ok(mut params) = self.audio_engine.dsp_params.lock() {
             *params = self.state.dsp_params;
         }

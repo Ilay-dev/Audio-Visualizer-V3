@@ -149,8 +149,77 @@ trait AudioBackend {
     fn default_device_changed(&mut self, mode: AudioSourceMode) -> bool;
 }
 
+/// Decodes arbitrary channel counts (mono, stereo, or 3+ ch mic arrays) into interleaved stereo.
+fn fold_channels_to_stereo(samples: &[f32], channels: usize, out_stereo: &mut Vec<f32>) {
+    let ch = channels.max(1);
+    if ch == 2 {
+        out_stereo.extend_from_slice(samples);
+        return;
+    }
+    if ch == 1 {
+        for &s in samples {
+            let clean = if s.is_finite() { s } else { 0.0 };
+            out_stereo.push(clean);
+            out_stereo.push(clean);
+        }
+        return;
+    }
+
+    for frame in samples.chunks_exact(ch) {
+        let mut l_sum = 0.0_f32;
+        let mut l_cnt = 0usize;
+        let mut r_sum = 0.0_f32;
+        let mut r_cnt = 0usize;
+        for (idx, &v) in frame.iter().enumerate() {
+            let clean = if v.is_finite() { v } else { 0.0 };
+            if idx % 2 == 0 {
+                l_sum += clean;
+                l_cnt += 1;
+            } else {
+                r_sum += clean;
+                r_cnt += 1;
+            }
+        }
+        let l = l_sum / (l_cnt as f32).sqrt().max(1.0);
+        let r = if r_cnt > 0 {
+            r_sum / (r_cnt as f32).sqrt().max(1.0)
+        } else {
+            l
+        };
+        out_stereo.push(l.clamp(-1.0, 1.0));
+        out_stereo.push(r.clamp(-1.0, 1.0));
+    }
+}
+
+/// Linearly resamples interleaved stereo frames from `src_rate` Hz to 48,000 Hz in place.
+fn resample_stereo_to_48k(stereo: &mut Vec<f32>, src_rate: u32) {
+    if src_rate == 0 || src_rate == 48_000 || stereo.len() < 4 {
+        return;
+    }
+    let in_frames = stereo.len() / 2;
+    let ratio = src_rate as f64 / 48_000.0;
+    let out_frames = ((in_frames as f64 / ratio).round() as usize).max(1);
+
+    let mut resampled = Vec::with_capacity(out_frames * 2);
+    for k in 0..out_frames {
+        let pos = (k as f64 * ratio).min((in_frames - 1) as f64);
+        let i0 = pos.floor() as usize;
+        let i1 = (i0 + 1).min(in_frames - 1);
+        let frac = (pos - i0 as f64) as f32;
+
+        let l0 = stereo[i0 * 2];
+        let r0 = stereo[i0 * 2 + 1];
+        let l1 = stereo[i1 * 2];
+        let r1 = stereo[i1 * 2 + 1];
+
+        resampled.push(l0 + (l1 - l0) * frac);
+        resampled.push(r0 + (r1 - r0) * frac);
+    }
+    *stereo = resampled;
+}
+
 // ===========================================================================
-// Windows Backend: WASAPI (System Loopback + Microphone)
+// Windows Backend: WASAPI (System Loopback + Universal Microphone)
 // ===========================================================================
 #[cfg(target_os = "windows")]
 mod platform_backend {
@@ -163,6 +232,7 @@ mod platform_backend {
         block_align: usize,
         channels: usize,
         bits_per_sample: u16,
+        sample_rate: u32,
         is_float: bool,
     }
 
@@ -177,6 +247,7 @@ mod platform_backend {
         enumerator: Option<DeviceEnumerator>,
         active: Option<ActiveCapture>,
         sample_queue: VecDeque<u8>,
+        channel_scratch: Vec<f32>,
     }
 
     impl PlatformAudioBackend {
@@ -187,6 +258,7 @@ mod platform_backend {
                 enumerator,
                 active: None,
                 sample_queue: VecDeque::with_capacity(32_768),
+                channel_scratch: Vec::with_capacity(4096),
             })
         }
     }
@@ -220,14 +292,25 @@ mod platform_backend {
         list
     }
 
-    fn decode_sample(bytes: &[u8], bits: u16, is_float: bool) -> f32 {
+    pub fn decode_pcm_sample(bytes: &[u8], bits: u16, is_float: bool) -> f32 {
         if is_float && bits == 32 && bytes.len() >= 4 {
             let v = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             if v.is_finite() { v } else { 0.0 }
+        } else if is_float && bits == 64 && bytes.len() >= 8 {
+            let v = f64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]) as f32;
+            if v.is_finite() { v } else { 0.0 }
         } else if !is_float && bits == 16 && bytes.len() >= 2 {
             i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0
+        } else if !is_float && bits == 24 && bytes.len() >= 3 {
+            // Packed 24-bit signed little-endian PCM, sign-extended to 32-bit
+            let raw = ((bytes[0] as i32) << 8) | ((bytes[1] as i32) << 16) | ((bytes[2] as i32) << 24);
+            raw as f32 / 2_147_483_648.0
         } else if !is_float && bits == 32 && bytes.len() >= 4 {
             i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f32 / 2_147_483_648.0
+        } else if !is_float && bits == 8 && !bytes.is_empty() {
+            (bytes[0] as f32 - 128.0) / 128.0
         } else {
             0.0
         }
@@ -236,45 +319,117 @@ mod platform_backend {
     fn decode_queue_to_stereo(
         queue: &mut VecDeque<u8>,
         spec: CaptureFormatSpec,
+        channel_scratch: &mut Vec<f32>,
         out_stereo: &mut Vec<f32>,
     ) -> usize {
-        let available_frames = queue.len() / spec.block_align.max(1);
+        let block = spec.block_align.max(1);
+        let available_frames = queue.len() / block;
         if available_frames == 0 {
             return 0;
         }
 
         let bytes_per_sample = (spec.bits_per_sample as usize / 8).max(1);
+        let ch = spec.channels.max(1);
+        channel_scratch.clear();
         out_stereo.clear();
-        let mut frame_buf = [0u8; 64];
-        let copy_len = spec.block_align.min(frame_buf.len());
+
+        let mut frame_buf = [0u8; 128];
+        let copy_len = block.min(frame_buf.len());
 
         for _ in 0..available_frames {
             for b in &mut frame_buf[..copy_len] {
                 *b = queue.pop_front().unwrap_or(0);
             }
-            for _ in copy_len..spec.block_align {
+            for _ in copy_len..block {
                 let _ = queue.pop_front();
             }
 
-            let l = decode_sample(
-                &frame_buf[0..bytes_per_sample.min(copy_len)],
-                spec.bits_per_sample,
-                spec.is_float,
-            );
-            let r = if spec.channels >= 2 && bytes_per_sample * 2 <= copy_len {
-                decode_sample(
-                    &frame_buf[bytes_per_sample..bytes_per_sample * 2],
-                    spec.bits_per_sample,
-                    spec.is_float,
-                )
-            } else {
-                l
-            };
-            out_stereo.push(l);
-            out_stereo.push(r);
+            for c in 0..ch {
+                let start = c * bytes_per_sample;
+                let end = start + bytes_per_sample;
+                let s = if end <= copy_len {
+                    decode_pcm_sample(&frame_buf[start..end], spec.bits_per_sample, spec.is_float)
+                } else {
+                    0.0
+                };
+                channel_scratch.push(s);
+            }
         }
 
-        available_frames
+        fold_channels_to_stereo(channel_scratch, ch, out_stereo);
+        resample_stereo_to_48k(out_stereo, spec.sample_rate);
+        out_stereo.len() / 2
+    }
+
+    fn try_init_native_mixformat(
+        device: &Device,
+    ) -> Result<(wasapi::AudioClient, CaptureFormatSpec), String> {
+        let mut client = device
+            .get_iaudioclient()
+            .map_err(|e| format!("IAudioClient error: {e}"))?;
+        let mix_fmt = client
+            .get_mixformat()
+            .map_err(|e| format!("MixFormat error: {e}"))?;
+        let native_mode = StreamMode::PollingShared {
+            autoconvert: false,
+            buffer_duration_hns: 400_000,
+        };
+        client
+            .initialize_client(&mix_fmt, Direction::Capture, native_mode, None)
+            .map_err(|e| format!("Native init error: {e}"))?;
+
+        let bits = mix_fmt.get_bitspersample();
+        let channels = (mix_fmt.get_nchannels() as usize).max(1);
+        let bytes_per_sample = (bits as usize / 8).max(1);
+        let block_align = (mix_fmt.get_blockalign() as usize).max(channels * bytes_per_sample);
+        let sample_rate = mix_fmt.get_samplespersec().max(8_000);
+        let is_float = match mix_fmt.get_subformat() {
+            Ok(SampleType::Float) => true,
+            Ok(SampleType::Int) => false,
+            Err(_) => bits == 32,
+        };
+
+        Ok((
+            client,
+            CaptureFormatSpec {
+                block_align,
+                channels,
+                bits_per_sample: bits,
+                sample_rate,
+                is_float,
+            },
+        ))
+    }
+
+    fn try_init_autoconvert(
+        device: &Device,
+        bits: usize,
+        sample_type: SampleType,
+        rate: usize,
+        channels: usize,
+    ) -> Result<(wasapi::AudioClient, CaptureFormatSpec), String> {
+        let mut client = device
+            .get_iaudioclient()
+            .map_err(|e| format!("IAudioClient error: {e}"))?;
+        let fmt = WaveFormat::new(bits, bits, sample_type, rate, channels, None);
+        let mode = StreamMode::PollingShared {
+            autoconvert: true,
+            buffer_duration_hns: 400_000,
+        };
+        client
+            .initialize_client(&fmt, Direction::Capture, mode, None)
+            .map_err(|e| format!("Autoconvert ({bits}b/{rate}Hz/{channels}ch) error: {e}"))?;
+
+        Ok((
+            client,
+            CaptureFormatSpec {
+                block_align: fmt.get_blockalign() as usize,
+                channels,
+                bits_per_sample: bits as u16,
+                sample_rate: rate as u32,
+                is_float: matches!(sample_type, SampleType::Float),
+            },
+        ))
     }
 
     impl AudioBackend for PlatformAudioBackend {
@@ -318,49 +473,20 @@ mod platform_backend {
                 .get_friendlyname()
                 .unwrap_or_else(|_| "Default Device".to_string());
 
-            let mut audio_client = device
-                .get_iaudioclient()
-                .map_err(|e| format!("IAudioClient error: {e}"))?;
-
-            let desired_format = WaveFormat::new(32, 32, SampleType::Float, 48000, 2, None);
-            let mode = StreamMode::PollingShared {
-                autoconvert: true,
-                buffer_duration_hns: 400_000,
-            };
-
-            let spec = if audio_client
-                .initialize_client(&desired_format, Direction::Capture, mode, None)
-                .is_ok()
-            {
-                CaptureFormatSpec {
-                    block_align: desired_format.get_blockalign() as usize,
-                    channels: 2,
-                    bits_per_sample: 32,
-                    is_float: true,
-                }
+            // For microphones (especially Intel SST / Realtek built-in laptop arrays), prefer native
+            // mixformat first so Windows does not mis-route multi-channel or 16/24-bit arrays.
+            let init_res = if config.mode == AudioSourceMode::Microphone {
+                try_init_native_mixformat(&device)
+                    .or_else(|_| try_init_autoconvert(&device, 32, SampleType::Float, 48_000, 2))
+                    .or_else(|_| try_init_autoconvert(&device, 32, SampleType::Float, 48_000, 1))
+                    .or_else(|_| try_init_autoconvert(&device, 16, SampleType::Int, 48_000, 1))
+                    .or_else(|_| try_init_autoconvert(&device, 16, SampleType::Int, 44_100, 1))
             } else {
-                audio_client = device
-                    .get_iaudioclient()
-                    .map_err(|e| format!("IAudioClient fallback error: {e}"))?;
-                let mix_fmt = audio_client
-                    .get_mixformat()
-                    .map_err(|e| format!("MixFormat error: {e}"))?;
-                let native_mode = StreamMode::PollingShared {
-                    autoconvert: false,
-                    buffer_duration_hns: 400_000,
-                };
-                audio_client
-                    .initialize_client(&mix_fmt, Direction::Capture, native_mode, None)
-                    .map_err(|e| format!("Stream init error: {e}"))?;
-
-                let is_float = matches!(mix_fmt.get_subformat(), Ok(SampleType::Float));
-                CaptureFormatSpec {
-                    block_align: (mix_fmt.get_blockalign() as usize).max(2),
-                    channels: (mix_fmt.get_nchannels() as usize).max(1),
-                    bits_per_sample: mix_fmt.get_bitspersample(),
-                    is_float,
-                }
+                try_init_autoconvert(&device, 32, SampleType::Float, 48_000, 2)
+                    .or_else(|_| try_init_native_mixformat(&device))
             };
+
+            let (audio_client, spec) = init_res?;
 
             let capture = audio_client
                 .get_audiocaptureclient()
@@ -398,18 +524,38 @@ mod platform_backend {
             let Some(ref active) = self.active else {
                 return Ok(false);
             };
-            match active.capture.read_from_device_to_deque(&mut self.sample_queue) {
-                Ok(_) => {
-                    const MAX_QUEUE_BYTES: usize = 16_384;
-                    if self.sample_queue.len() > MAX_QUEUE_BYTES {
-                        let excess = self.sample_queue.len() - MAX_QUEUE_BYTES;
-                        self.sample_queue.drain(..excess);
-                    }
-                    let frames = decode_queue_to_stereo(&mut self.sample_queue, active.spec, out_stereo);
-                    Ok(frames > 0)
+
+            for _ in 0..8 {
+                if let Err(err) = active.capture.read_from_device_to_deque(&mut self.sample_queue) {
+                    return Err(format!("{err}"));
                 }
-                Err(err) => Err(format!("{err}")),
+                let more = active
+                    .capture
+                    .get_next_packet_size()
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                if more == 0 {
+                    break;
+                }
             }
+
+            let block = active.spec.block_align.max(1);
+            let max_queue_bytes = 16_384.max(block * 4);
+            if self.sample_queue.len() > max_queue_bytes {
+                let excess = ((self.sample_queue.len() - max_queue_bytes) / block) * block;
+                if excess > 0 {
+                    self.sample_queue.drain(..excess);
+                }
+            }
+
+            let frames = decode_queue_to_stereo(
+                &mut self.sample_queue,
+                active.spec,
+                &mut self.channel_scratch,
+                out_stereo,
+            );
+            Ok(frames > 0)
         }
 
         fn default_device_changed(&mut self, mode: AudioSourceMode) -> bool {
@@ -441,6 +587,16 @@ mod platform_backend {
             render.len(),
             capture.len()
         );
+    }
+
+    #[cfg(test)]
+    pub fn verify_24bit_decode() {
+        let pos_max = [0x00, 0x00, 0x7F];
+        let v_pos = decode_pcm_sample(&pos_max, 24, false);
+        assert!(v_pos > 0.99 && v_pos <= 1.0, "got {v_pos}");
+        let neg_mid = [0x00, 0x00, 0xC0];
+        let v_neg = decode_pcm_sample(&neg_mid, 24, false);
+        assert!((v_neg + 0.5).abs() < 0.01, "got {v_neg}");
     }
 }
 
@@ -474,7 +630,10 @@ mod platform_backend {
     pub struct PlatformAudioBackend {
         session: Option<PulseSession>,
         stream: Option<Stream>,
+        stream_channels: usize,
+        stream_rate: u32,
         raw_bytes: Vec<u8>,
+        channel_scratch: Vec<f32>,
         active_sink_default: Option<String>,
         active_source_default: Option<String>,
     }
@@ -484,7 +643,10 @@ mod platform_backend {
             let mut backend = Self {
                 session: None,
                 stream: None,
+                stream_channels: 2,
+                stream_rate: 48_000,
                 raw_bytes: Vec::with_capacity(32_768),
+                channel_scratch: Vec::with_capacity(4096),
                 active_sink_default: None,
                 active_source_default: None,
             };
@@ -568,6 +730,61 @@ mod platform_backend {
         out
     }
 
+    fn try_connect_record_stream(
+        session: &mut PulseSession,
+        target_id: Option<&str>,
+        channels: u8,
+        rate: u32,
+    ) -> Result<Stream, String> {
+        let spec = Spec {
+            format: Format::F32le,
+            channels,
+            rate,
+        };
+        let mut stream = Stream::new(&mut session.context, "Visualizer v3 Audio", &spec, None)
+            .ok_or_else(|| "PulseAudio Stream creation failed".to_string())?;
+
+        let attr = BufferAttr {
+            maxlength: u32::MAX,
+            tlength: u32::MAX,
+            prebuf: u32::MAX,
+            minreq: u32::MAX,
+            fragsize: 1024 * 4 * channels as u32,
+        };
+
+        stream
+            .connect_record(
+                target_id,
+                Some(&attr),
+                StreamFlagSet::ADJUST_LATENCY | StreamFlagSet::AUTO_TIMING_UPDATE,
+            )
+            .map_err(|e| format!("PulseAudio connect_record error: {e}"))?;
+
+        let start = Instant::now();
+        loop {
+            match stream.get_state() {
+                StreamState::Ready => return Ok(stream),
+                StreamState::Failed | StreamState::Terminated => {
+                    let _ = stream.disconnect();
+                    return Err("PulseAudio stream failed to connect".to_string());
+                }
+                _ => {}
+            }
+            if start.elapsed() > Duration::from_millis(1500) {
+                let _ = stream.disconnect();
+                return Err("PulseAudio stream connect timeout".to_string());
+            }
+            match session.mainloop.iterate(false) {
+                IterateResult::Success(0) => thread::sleep(Duration::from_millis(2)),
+                IterateResult::Success(_) => {}
+                IterateResult::Quit(_) | IterateResult::Err(_) => {
+                    let _ = stream.disconnect();
+                    return Err("PulseAudio mainloop error".to_string());
+                }
+            }
+        }
+    }
+
     impl AudioBackend for PlatformAudioBackend {
         fn enumerate(&mut self) -> (Vec<AudioDeviceInfo>, Vec<AudioDeviceInfo>) {
             if self.ensure_connected().is_err() {
@@ -581,7 +798,6 @@ mod platform_backend {
             self.active_sink_default = def_sink.clone();
             self.active_source_default = def_source.clone();
 
-            // 1. Sinks -> System Audio Monitor Sources
             let sinks: Rc<RefCell<Vec<AudioDeviceInfo>>> = Rc::new(RefCell::new(Vec::new()));
             let sinks_cb = Rc::clone(&sinks);
             let def_sink_cmp = def_sink.clone();
@@ -609,7 +825,6 @@ mod platform_backend {
                 });
             let _ = wait_op(&mut session.mainloop, op_sinks, Duration::from_millis(1500));
 
-            // 2. Hardware Sources (excluding monitor sources) -> Microphones
             let mics: Rc<RefCell<Vec<AudioDeviceInfo>>> = Rc::new(RefCell::new(Vec::new()));
             let mics_cb = Rc::clone(&mics);
             let def_source_cmp = def_source.clone();
@@ -702,61 +917,30 @@ mod platform_backend {
                 return Err("PulseAudio session missing".to_string());
             };
 
-            let spec = Spec {
-                format: Format::F32le,
-                channels: 2,
-                rate: 48_000,
-            };
-            let mut stream = Stream::new(&mut session.context, "Visualizer v3 Audio", &spec, None)
-                .ok_or_else(|| "PulseAudio Stream creation failed".to_string())?;
-
-            let attr = BufferAttr {
-                maxlength: u32::MAX,
-                tlength: u32::MAX,
-                prebuf: u32::MAX,
-                minreq: u32::MAX,
-                fragsize: 1024 * 8,
+            let specs = if config.mode == AudioSourceMode::Microphone {
+                [(2u8, 48_000u32), (1, 48_000), (1, 44_100), (2, 44_100)]
+            } else {
+                [(2u8, 48_000u32), (2, 44_100), (1, 48_000), (1, 44_100)]
             };
 
-            stream
-                .connect_record(
-                    target_id.as_deref(),
-                    Some(&attr),
-                    StreamFlagSet::ADJUST_LATENCY | StreamFlagSet::AUTO_TIMING_UPDATE,
-                )
-                .map_err(|e| format!("PulseAudio connect_record error: {e}"))?;
-
-            let start = Instant::now();
-            loop {
-                match stream.get_state() {
-                    StreamState::Ready => break,
-                    StreamState::Failed | StreamState::Terminated => {
-                        let _ = stream.disconnect();
-                        return Err("PulseAudio stream failed to connect".to_string());
+            let mut last_err = String::from("PulseAudio connect failed");
+            for (ch, rate) in specs {
+                match try_connect_record_stream(session, target_id.as_deref(), ch, rate) {
+                    Ok(stream) => {
+                        self.stream = Some(stream);
+                        self.stream_channels = ch as usize;
+                        self.stream_rate = rate;
+                        self.raw_bytes.clear();
+                        return Ok(AudioStatus::Active {
+                            mode: config.mode,
+                            device: target_label,
+                        });
                     }
-                    _ => {}
-                }
-                if start.elapsed() > Duration::from_millis(1500) {
-                    let _ = stream.disconnect();
-                    return Err("PulseAudio stream connect timeout".to_string());
-                }
-                match session.mainloop.iterate(false) {
-                    IterateResult::Success(0) => thread::sleep(Duration::from_millis(2)),
-                    IterateResult::Success(_) => {}
-                    IterateResult::Quit(_) | IterateResult::Err(_) => {
-                        let _ = stream.disconnect();
-                        return Err("PulseAudio mainloop error".to_string());
-                    }
+                    Err(e) => last_err = e,
                 }
             }
 
-            self.stream = Some(stream);
-            self.raw_bytes.clear();
-
-            Ok(AudioStatus::Active {
-                mode: config.mode,
-                device: target_label,
-            })
+            Err(last_err)
         }
 
         fn has_active_stream(&self) -> bool {
@@ -771,8 +955,7 @@ mod platform_backend {
         }
 
         fn poll_stereo(&mut self, out_stereo: &mut Vec<f32>) -> Result<bool, String> {
-            let (Some(session), Some(stream)) = (&mut self.session, &mut self.stream)
-            else {
+            let (Some(session), Some(stream)) = (&mut self.session, &mut self.stream) else {
                 return Ok(false);
             };
 
@@ -823,30 +1006,33 @@ mod platform_backend {
                 }
             }
 
+            let ch = self.stream_channels.max(1);
+            let frame_bytes = ch * 4;
             const MAX_QUEUE_BYTES: usize = 16_384;
             if self.raw_bytes.len() > MAX_QUEUE_BYTES {
-                let mut excess = self.raw_bytes.len() - MAX_QUEUE_BYTES;
-                excess = (excess / 8) * 8;
+                let excess = ((self.raw_bytes.len() - MAX_QUEUE_BYTES) / frame_bytes) * frame_bytes;
                 if excess > 0 {
                     self.raw_bytes.drain(..excess);
                 }
             }
 
-            let frames = self.raw_bytes.len() / 8;
+            let frames = self.raw_bytes.len() / frame_bytes;
             if frames == 0 {
                 return Ok(false);
             }
 
-            out_stereo.clear();
-            let used = frames * 8;
-            for chunk in self.raw_bytes[..used].chunks_exact(8) {
-                let l = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                let r = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-                out_stereo.push(if l.is_finite() { l } else { 0.0 });
-                out_stereo.push(if r.is_finite() { r } else { 0.0 });
+            self.channel_scratch.clear();
+            let used = frames * frame_bytes;
+            for chunk in self.raw_bytes[..used].chunks_exact(4) {
+                let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                self.channel_scratch.push(if s.is_finite() { s } else { 0.0 });
             }
             self.raw_bytes.drain(..used);
-            Ok(true)
+
+            out_stereo.clear();
+            fold_channels_to_stereo(&self.channel_scratch, ch, out_stereo);
+            resample_stereo_to_48k(out_stereo, self.stream_rate);
+            Ok(!out_stereo.is_empty())
         }
 
         fn default_device_changed(&mut self, mode: AudioSourceMode) -> bool {
@@ -876,6 +1062,9 @@ mod platform_backend {
             mic.len()
         );
     }
+
+    #[cfg(test)]
+    pub fn verify_24bit_decode() {}
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -912,6 +1101,8 @@ mod platform_backend {
     }
     #[cfg(test)]
     pub fn backend_smoke_test() {}
+    #[cfg(test)]
+    pub fn verify_24bit_decode() {}
 }
 
 fn synthesize_demo_beat(frames: usize, demo_phase: &mut f64, out_stereo: &mut Vec<f32>) {
@@ -1123,7 +1314,6 @@ fn audio_thread_main(
 pub fn self_test_audio() -> Result<String, String> {
     let mut engine = AudioEngine::start();
 
-    // Wait briefly for initial device enumeration
     let init_deadline = Instant::now() + Duration::from_secs(2);
     loop {
         if let Ok(s) = engine.shared.lock() {
@@ -1168,7 +1358,37 @@ pub fn self_test_audio() -> Result<String, String> {
         }
     }
 
-    // Switch to DemoBeat and confirm non-zero live DSP output
+    // Verify Microphone connection whenever at least one microphone device is available
+    let mut mic_status = String::from("none");
+    if mic_count > 0 {
+        if let Ok(mut p) = engine.dsp_params.lock() {
+            p.mic_mode = true;
+        }
+        engine.send(AudioCommand::SetSource(AudioSourceConfig {
+            mode: AudioSourceMode::Microphone,
+            device_id: None,
+        }));
+        let mic_deadline = Instant::now() + Duration::from_millis(1200);
+        let mut mic_connected = false;
+        while Instant::now() < mic_deadline {
+            if let Ok(s) = engine.shared.lock() {
+                if s.is_connected && matches!(s.status, AudioStatus::Active { mode: AudioSourceMode::Microphone, .. }) {
+                    mic_connected = true;
+                    mic_status = s.status.format(Language::English);
+                    break;
+                }
+                mic_status = s.status.format(Language::English);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !mic_connected {
+            return Err(format!("Microphone capture failed to connect ({mic_status})"));
+        }
+    }
+
+    if let Ok(mut p) = engine.dsp_params.lock() {
+        p.mic_mode = false;
+    }
     engine.send(AudioCommand::SetSource(AudioSourceConfig {
         mode: AudioSourceMode::DemoBeat,
         device_id: None,
@@ -1194,7 +1414,6 @@ pub fn self_test_audio() -> Result<String, String> {
         return Err(format!("DemoBeat verification failed (rms={demo_rms:.4})"));
     }
 
-    // Switch back to SystemLoopback to verify non-blocking stream teardown / reopen
     engine.send(AudioCommand::SetSource(AudioSourceConfig {
         mode: AudioSourceMode::SystemLoopback,
         device_id: None,
@@ -1209,7 +1428,7 @@ pub fn self_test_audio() -> Result<String, String> {
     }
 
     Ok(format!(
-        "Audio OK | loopback={lb_count}, mic={mic_count}, init_connected={init_connected} ({init_status}) | demo_rms={demo_rms:.3} | shutdown={shut_ms}ms"
+        "Audio OK | loopback={lb_count}, mic={mic_count}, init_connected={init_connected} ({init_status}) | mic_test=({mic_status}) | demo_rms={demo_rms:.3} | shutdown={shut_ms}ms"
     ))
 }
 
@@ -1220,6 +1439,28 @@ mod tests {
     #[test]
     fn platform_audio_enumeration_smoke_test() {
         platform_backend::backend_smoke_test();
+        platform_backend::verify_24bit_decode();
+    }
+
+    #[test]
+    fn multichannel_fold_and_resample_work() {
+        // 4-ch laptop array with active element on ch2/ch3
+        let input_4ch = vec![0.0, 0.0, 0.4, -0.4, 0.0, 0.0, 0.5, -0.5];
+        let mut stereo = Vec::new();
+        fold_channels_to_stereo(&input_4ch, 4, &mut stereo);
+        assert_eq!(stereo.len(), 4);
+        assert!(stereo[0] > 0.25 && stereo[1] < -0.25);
+
+        // 16 kHz -> 48 kHz resampling (3x frames)
+        let mut s16 = vec![0.0_f32; 320];
+        for i in 0..160 {
+            let v = (i as f32 / 10.0).sin() * 0.5;
+            s16[i * 2] = v;
+            s16[i * 2 + 1] = -v;
+        }
+        resample_stereo_to_48k(&mut s16, 16_000);
+        assert_eq!(s16.len(), 960);
+        assert!(s16.iter().all(|v| v.is_finite()));
     }
 
     #[test]

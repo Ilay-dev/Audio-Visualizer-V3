@@ -13,6 +13,7 @@ pub struct DspParams {
     pub smoothing: f32,
     pub bass_boost: f32,
     pub agc_enabled: bool,
+    pub mic_mode: bool,
 }
 
 impl Default for DspParams {
@@ -22,6 +23,7 @@ impl Default for DspParams {
             smoothing: 0.62,
             bass_boost: 1.15,
             agc_enabled: true,
+            mic_mode: false,
         }
     }
 }
@@ -86,6 +88,9 @@ pub struct AudioAnalyzer {
     smoothed_rms: f32,
     smoothed_peak: f32,
     smoothed_balance: f32,
+    dc_prev_in: f32,
+    dc_prev_out: f32,
+    prev_mic_mode: bool,
 }
 
 impl AudioAnalyzer {
@@ -142,7 +147,26 @@ impl AudioAnalyzer {
             smoothed_rms: 0.0,
             smoothed_peak: 0.0,
             smoothed_balance: 0.0,
+            dc_prev_in: 0.0,
+            dc_prev_out: 0.0,
+            prev_mic_mode: false,
         }
+    }
+
+    #[inline]
+    fn push_dc_blocked_mono(&mut self, mono: f32) {
+        // 1-pole DC blocker (~19 Hz at 48 kHz) keeps laptop mic DC bias from blinding AGC
+        const DC_R: f32 = 0.9975;
+        let filtered = mono - self.dc_prev_in + DC_R * self.dc_prev_out;
+        let clean = if filtered.is_finite() {
+            filtered.clamp(-4.0, 4.0)
+        } else {
+            0.0
+        };
+        self.dc_prev_in = mono;
+        self.dc_prev_out = clean;
+        self.ring_mono[self.ring_pos] = clean;
+        self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
     }
 
     pub fn push_stereo_interleaved(&mut self, samples: &[f32]) {
@@ -150,8 +174,7 @@ impl AudioAnalyzer {
             let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
             let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
             let mono = 0.5 * (l + r);
-            self.ring_mono[self.ring_pos] = mono;
-            self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
+            self.push_dc_blocked_mono(mono);
 
             self.left_energy_acc += l * l;
             self.right_energy_acc += r * r;
@@ -163,8 +186,7 @@ impl AudioAnalyzer {
     pub fn push_mono(&mut self, samples: &[f32]) {
         for &s in samples {
             let v = if s.is_finite() { s } else { 0.0 };
-            self.ring_mono[self.ring_pos] = v;
-            self.ring_pos = (self.ring_pos + 1) % FFT_SIZE;
+            self.push_dc_blocked_mono(v);
             self.left_energy_acc += v * v;
             self.right_energy_acc += v * v;
             self.energy_samples += 1;
@@ -234,7 +256,19 @@ impl AudioAnalyzer {
             band_max = band_max.max(val);
         }
 
-        // Auto-Gain Control (keeps quiet & loud songs visually punchy without amplifying silence)
+        if params.mic_mode && !self.prev_mic_mode {
+            self.agc_envelope = self.agc_envelope.min(0.010);
+        }
+        self.prev_mic_mode = params.mic_mode;
+
+        // Auto-Gain Control (handles both loud loopback & quiet built-in laptop microphones)
+        let (agc_floor, agc_max_gain, manual_base_gain, beat_min_rms, silence_gate, release_hz) =
+            if params.mic_mode {
+                (0.0020_f32, 120.0_f32, 20.0_f32, 0.0003_f32, 0.00015_f32, 2.0_f32)
+            } else {
+                (0.035_f32, 16.0_f32, 2.2_f32, 0.002_f32, 0.0005_f32, 0.32_f32)
+            };
+
         let agc_scale = if params.agc_enabled {
             let target_env = band_max.max(raw_rms * 1.8);
             if target_env > self.agc_envelope {
@@ -242,16 +276,20 @@ impl AudioAnalyzer {
                 let a = 1.0 - (-dt * 10.0).exp();
                 self.agc_envelope += (target_env - self.agc_envelope) * a;
             } else {
-                // Slow release (~3.2s) with minimum floor so silence stays dark
-                let r = 1.0 - (-dt * 0.32).exp();
-                self.agc_envelope += (target_env.max(0.035) - self.agc_envelope) * r;
+                let r = 1.0 - (-dt * release_hz).exp();
+                self.agc_envelope += (target_env.max(agc_floor) - self.agc_envelope) * r;
             }
-            (0.55 / self.agc_envelope.max(0.035)).clamp(0.35, 16.0)
+            (0.55 / self.agc_envelope.max(agc_floor)).clamp(0.35, agc_max_gain)
         } else {
-            2.2
+            manual_base_gain
         };
 
-        let effective_gain = agc_scale * params.gain.clamp(0.1, 4.0);
+        let gate_scale = if raw_rms < silence_gate {
+            (raw_rms / silence_gate).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let effective_gain = agc_scale * gate_scale * params.gain.clamp(0.1, 4.0);
         let bass_boost = params.bass_boost.clamp(0.3, 2.5);
         let smooth = params.smoothing.clamp(0.0, 0.94);
 
@@ -325,7 +363,7 @@ impl AudioAnalyzer {
         let flux_hit = flux > (self.flux_avg * 1.55 + 0.14);
         let bass_hit = low_energy > (self.bass_avg * 1.32 + 0.18);
 
-        if self.beat_cooldown <= 0.0 && (flux_hit || bass_hit) && raw_rms > 0.002 {
+        if self.beat_cooldown <= 0.0 && (flux_hit || bass_hit) && raw_rms > beat_min_rms {
             self.beat_pulse = 1.0;
             self.beat_count += 1.0;
             self.beat_cooldown = 0.16;
@@ -461,5 +499,25 @@ mod tests {
         assert!(frame.bands.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.5));
         assert!(frame.waveform.iter().all(|v| v.is_finite() && *v >= -1.0 && *v <= 1.0));
         assert!(frame.rms.is_finite() && frame.bass.is_finite() && frame.beat_pulse.is_finite());
+    }
+
+    #[test]
+    fn quiet_dc_biased_microphone_signal_produces_strong_output() {
+        let mut analyzer = AudioAnalyzer::new();
+        let params = DspParams {
+            mic_mode: true,
+            ..Default::default()
+        };
+        let base_sig = generate_sine(180.0, 0.005, FFT_SIZE);
+        let biased: Vec<f32> = base_sig.into_iter().map(|s| s + 0.03).collect();
+        let mut frame = AudioFrame::default();
+        for _ in 0..16 {
+            analyzer.push_stereo_interleaved(&biased);
+            frame = analyzer.analyze(1.0 / 60.0, params);
+        }
+        let max_band = frame.bands.iter().copied().fold(0.0_f32, f32::max);
+        assert!(frame.rms > 0.15, "expected mic rms > 0.15, got {}", frame.rms);
+        assert!(max_band > 0.25, "expected mic peak band > 0.25, got {}", max_band);
+        assert!(frame.bands.iter().all(|v| v.is_finite()));
     }
 }
